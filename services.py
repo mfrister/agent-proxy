@@ -406,6 +406,14 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
         # the iterations of the project's parent groups, as with milestones.
         registries._r(f"{base}/iterations", query=GL_ITERATION_QUERY,
                       allow_percent=True),
+        # glab label list (always with_counts=true) and the label picker of
+        # glab issue create/update: names, colors, descriptions and counts.
+        # GitLab's include_ancestor_groups defaults to true, so the parent
+        # groups' labels come along, as with milestones and iterations.
+        registries._r(f"{base}/labels",
+                      query={"with_counts": GL_BOOL,
+                             "per_page": GL_PER_PAGE, "page": GL_PAGE},
+                      allow_percent=True),
         registries._r(f"{base}/issues/{GL_IID}/notes",
                       query={"sort": GL_SORT, "order_by": "created_at|updated_at",
                              "per_page": GL_PER_PAGE, "page": GL_PAGE},

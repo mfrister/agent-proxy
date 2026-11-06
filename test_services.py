@@ -806,6 +806,24 @@ class TestScopedGitLabRules:
                               content_type="application/json")
         assert isinstance(result, registries.Violation)
 
+    def test_project_labels_list_allowed(self):
+        # glab label list; the issue create label picker sends per_page only
+        scope = {"projects": ["team/backend"]}
+        base = "/api/v4/projects/team%2Fbackend/labels"
+        for query in ("?page=1&per_page=30&with_counts=true", "?per_page=100", ""):
+            result = _gitlab_eval(scope, {}, "GET", base + query)
+            assert isinstance(result, registries.Allowed), query
+
+    @pytest.mark.parametrize("method,path", [
+        ("GET", "/api/v4/projects/team%2Fbackend/labels?search=x"),
+        ("GET", "/api/v4/projects/other%2Fproject/labels?with_counts=true"),
+        ("POST", "/api/v4/projects/team%2Fbackend/labels"),
+    ])
+    def test_project_labels_other_shapes_denied(self, method, path):
+        scope = {"projects": ["team/backend"]}
+        result = _gitlab_eval(scope, {}, method, path)
+        assert isinstance(result, registries.Violation)
+
     def test_milestone_lookup_by_title_allowed(self):
         # --milestone <title> on glab issue create/update
         scope = {"projects": ["team/backend"]}
