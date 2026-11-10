@@ -574,6 +574,9 @@ class TestScopedGitLabRules:
         "/merge_requests/7/pipelines",
         "/merge_requests/7/pipelines?page=2&per_page=20",
         "/merge_requests/7/discussions?page=1&per_page=30&sort=asc",
+        "/merge_requests/7/raw_diffs",
+        "/merge_requests/7/diffs",
+        "/merge_requests/7/diffs?page=2&per_page=20&unidiff=true",
     ])
     def test_glab_mr_view_allowed(self, path):
         scope = {"projects": ["team/backend"]}
@@ -585,10 +588,23 @@ class TestScopedGitLabRules:
         "/merge_requests/7/approval_state?x=1",
         "/merge_requests/7/pipelines?ref=main",
         "/merge_requests/7/discussions?sort=random",
+        "/merge_requests/7/raw_diffs?unidiff=true",
+        "/merge_requests/7/diffs?unidiff=maybe",
+        "/merge_requests/7/diffs?access_raw_diffs=true",
+        "/merge_requests/abc/raw_diffs",
     ])
     def test_glab_mr_view_bad_params_denied(self, path):
         scope = {"projects": ["team/backend"]}
         result = _gitlab_eval(scope, {}, "GET", f"/api/v4/projects/team%2Fbackend{path}")
+        assert isinstance(result, registries.Violation)
+
+    @pytest.mark.parametrize("path", [
+        "/api/v4/projects/other%2Fproject/merge_requests/7/raw_diffs",
+        "/api/v4/projects/other%2Fproject/merge_requests/7/diffs",
+    ])
+    def test_mr_diffs_out_of_scope_denied(self, path):
+        scope = {"projects": ["team/backend"]}
+        result = _gitlab_eval(scope, {}, "GET", path)
         assert isinstance(result, registries.Violation)
 
     # Encoded the way glab ci sends them (client-go, sorted keys).
