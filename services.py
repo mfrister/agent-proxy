@@ -336,6 +336,12 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
         registries._r(f"{base}/merge_requests/{GL_IID}/approval_state", allow_percent=True),
         registries._r(f"{base}/merge_requests/{GL_IID}/pipelines",
                       query={"per_page": GL_PER_PAGE, "page": GL_PAGE}, allow_percent=True),
+        # The MR's change itself (glab mr diff, review): file paths, modes and
+        # diff text of this project's MR only, no objects from elsewhere.
+        registries._r(f"{base}/merge_requests/{GL_IID}/raw_diffs", allow_percent=True),
+        registries._r(f"{base}/merge_requests/{GL_IID}/diffs",
+                      query={"unidiff": GL_BOOL, "per_page": GL_PER_PAGE, "page": GL_PAGE},
+                      allow_percent=True),
         # glab mr view --comments
         registries._r(f"{base}/merge_requests/{GL_IID}/discussions",
                       query={"sort": GL_SORT, "per_page": GL_PER_PAGE, "page": GL_PAGE},
