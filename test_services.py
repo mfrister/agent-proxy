@@ -434,6 +434,49 @@ class TestScopedGitLabRules:
         result = _gitlab_eval(scope, {}, method, path)
         assert isinstance(result, registries.Violation)
 
+    @pytest.mark.parametrize("path", [
+        "/api/v4/groups/team%2Fsandbox/iterations?include_ancestors=true&state=current",
+        "/api/v4/groups/team%2Fsandbox%2Fsub/iterations?include_ancestors=true"
+        "&page=1&per_page=30",
+        "/api/v4/groups/team%2Fsandbox/iterations?include_descendants=true&search=Sprint+4"
+        "&state=opened",
+    ])
+    def test_group_iterations_allowed(self, path):
+        scope = {"groups": ["team/sandbox"]}
+        result = _gitlab_eval(scope, {}, "GET", path)
+        assert isinstance(result, registries.Allowed)
+
+    @pytest.mark.parametrize("scope,method,path", [
+        ({"groups": ["team/sandbox"]}, "GET", "/api/v4/groups/team%2Fsandbox-evil/iterations"),
+        ({"groups": ["team/sandbox"]}, "GET", "/api/v4/groups/team/iterations"),
+        ({"groups": ["team/sandbox"]}, "GET",
+         "/api/v4/groups/team%2Fsandbox/iterations?state=bogus"),
+        ({"groups": ["team/sandbox"]}, "GET", "/api/v4/groups/team%2Fsandbox/iterations/3"),
+        ({"groups": ["team/sandbox"]}, "POST", "/api/v4/groups/team%2Fsandbox/iterations"),
+        # a projects-only scope grants no group iterations
+        ({"projects": ["team/sandbox/proj"]}, "GET",
+         "/api/v4/groups/team%2Fsandbox/iterations?state=current"),
+    ])
+    def test_group_iterations_denied(self, scope, method, path):
+        result = _gitlab_eval(scope, {}, method, path)
+        assert isinstance(result, registries.Violation)
+
+    @pytest.mark.parametrize("scope,path,allowed", [
+        ({"projects": ["team/backend"]},
+         "/api/v4/projects/team%2Fbackend/iterations?include_ancestors=true&page=1"
+         "&per_page=30", True),
+        ({"groups": ["team/sandbox"]},
+         "/api/v4/projects/team%2Fsandbox%2Fproj/iterations?state=current", True),
+        ({"projects": ["team/backend"]},
+         "/api/v4/projects/other%2Fproject/iterations", False),
+        ({"projects": ["team/backend"]},
+         "/api/v4/projects/team%2Fbackend/iterations?x=1", False),
+    ])
+    def test_project_iterations(self, scope, path, allowed):
+        result = _gitlab_eval(scope, {}, "GET", path)
+        expected = registries.Allowed if allowed else registries.Violation
+        assert isinstance(result, expected)
+
     def test_traversal_denied(self):
         scope = {"projects": ["team/backend"]}
         result = _gitlab_eval(

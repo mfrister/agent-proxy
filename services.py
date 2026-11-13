@@ -200,6 +200,13 @@ GL_ISSUE_ORDER = (r"created_at|updated_at|priority|due_date|relative_position|"
                   r"label_priority|milestone_due|popularity|weight|title")
 GL_ISSUE_IN = r"title|description|title,description|description,title"
 GL_ISSUE_TYPE = r"issue|incident|test_case|task"
+# glab iteration list (and its board/planning lookups): iteration metadata
+# only -- title, description, dates, owning group id.
+GL_ITERATION_QUERY = {"state": "opened|upcoming|current|closed|all",
+                      "search": GL_FILTER_TEXT,
+                      "include_ancestors": GL_BOOL, "include_descendants": GL_BOOL,
+                      "updated_before": GL_TIMESTAMP, "updated_after": GL_TIMESTAMP,
+                      "per_page": GL_PER_PAGE, "page": GL_PAGE}
 
 _WRITE_BODY = dict(allow_body=True, max_body_bytes=65_536,
                     content_types=["application/json"])
@@ -372,6 +379,10 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
                              "include_ancestors": GL_BOOL,
                              "per_page": GL_PER_PAGE, "page": GL_PAGE},
                       allow_percent=True),
+        # glab iteration list. include_ancestors (glab always sends it) adds
+        # the iterations of the project's parent groups, as with milestones.
+        registries._r(f"{base}/iterations", query=GL_ITERATION_QUERY,
+                      allow_percent=True),
         registries._r(f"{base}/issues/{GL_IID}/notes",
                       query={"sort": GL_SORT, "order_by": "created_at|updated_at",
                              "per_page": GL_PER_PAGE, "page": GL_PAGE},
@@ -456,6 +467,11 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
                                "|similarity|star_count",
                    "sort": GL_SORT, "per_page": GL_PER_PAGE, "page": GL_PAGE},
             allow_percent=True))
+        # glab iteration list -g: a scoped group's iterations; ancestors'
+        # iterations with include_ancestors, subgroups' with
+        # include_descendants.
+        rules.append(registries._r(f"/api/v4/groups/{group_id}/iterations",
+                                   query=GL_ITERATION_QUERY, allow_percent=True))
 
     request_headers = {"private-token"}
     if flags.get("write"):
