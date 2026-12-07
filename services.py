@@ -325,8 +325,10 @@ GL_EVENT_ACTION = (r"created|updated|closed|reopened|pushed|commented|merged|"
                    r"joined|left|destroyed|expired|approved|transferred")
 GL_EVENT_TARGET = r"issue|milestone|merge_request|note|project|snippet|user|wiki|design"
 # Project search: a search term of the GL_FILTER_TEXT kind plus a few
-# characters code searches use. Never a regex (regex=true is denied).
-GL_SEARCH_TERM = r"[A-Za-z0-9 _.,:;#@!?'()&+/=*\"<>\[\]{}|~^$-]{1,100}"
+# characters code searches use. Never a regex (regex=true is denied). No
+# ';': Rack 2 also splits a query on ';', so "x;regex=true" would reach
+# GitLab as a second parameter the proxy never checked.
+GL_SEARCH_TERM = r"[A-Za-z0-9 _.,:#@!?'()&+/=*\"<>\[\]{}|~^$-]{1,100}"
 # Every project search scope but work_items (its entity carries widgets that
 # can name work items in other projects).
 GL_SEARCH_SCOPE = r"issues|merge_requests|milestones|notes|wiki_blobs|commits|blobs|users"

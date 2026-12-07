@@ -274,7 +274,10 @@ are auditable after the fact.
    lowercase letters, digits and `_+-`), and on the list the keyset
    `cursor`, an opaque urlsafe base64 value of up to 1024 characters; the
    MR list adds `not[milestone]` (100). Project search's `search` takes up
-   to 100 characters of the same set plus `"*=<>[]{}|~^$` (never a regex),
+   to 100 characters of the same set plus `"*=<>[]{}|~^$` (never a regex)
+   but without `;`: Rack 2 also splits a query on `;`, so a value with both
+   `;` and `=` could carry a second, unchecked parameter. A test checks that
+   no GitLab query grammar accepts such a value,
    and its `label_name[]` 64; the milestone list's `search` and
    `search_title`, the project `users` search, the environment `name` and
    `search` (3–100), the deployment `environment` filter and the job name

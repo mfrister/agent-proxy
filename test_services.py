@@ -5,6 +5,8 @@ primitives (the `services` section of Config.from_data).
 Run with:  pytest test_services.py -v
 """
 
+import re
+
 import pytest
 
 import registries
@@ -1197,6 +1199,29 @@ class TestScopedGitLabRules:
     def test_must_deny_table(self, method, path):
         result = _gitlab_eval(_GL_TABLE_SCOPE, {"write": True}, method,
                               _gl_table_path(path), content_type="application/json")
+        assert isinstance(result, registries.Violation)
+
+    def test_no_query_value_can_smuggle_a_parameter(self):
+        # Rack 2 splits a query on ';' as well as '&', but the proxy's
+        # parse_qsl only splits on '&'. A value grammar accepting both ';'
+        # and '=' would let "x;regex=true" reach GitLab as an unchecked
+        # second parameter.
+        out = services._gitlab_rules(
+            {"projects": re.escape("team/backend"), "groups": re.escape("team/sandbox")},
+            {"write": True}, "gitlab.example.com")
+        rules = next(iter(out.values()))["rules"]
+        smuggling = sorted({(key, rule["path"])
+                            for rule in rules
+                            for key, pattern in (rule["query"] or {}).items()
+                            if re.fullmatch(pattern, "x;regex=true")})
+        assert smuggling == []
+
+    def test_project_search_refuses_semicolon(self):
+        result = _gitlab_eval(_GL_TABLE_SCOPE, {}, "GET",
+                              _GL_PROJECT + "/search?scope=blobs&search=x%3Bregex%3Dtrue")
+        assert isinstance(result, registries.Violation)
+        result = _gitlab_eval(_GL_TABLE_SCOPE, {}, "GET",
+                              _GL_PROJECT + "/search?scope=blobs&search=x;regex=true")
         assert isinstance(result, registries.Violation)
 
     def test_percent_encoded_project_in_scope_allowed(self):
