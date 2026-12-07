@@ -260,7 +260,15 @@ are auditable after the fact.
    `search`, `milestone`, `environment`, `labels` and `not[labels]` filters
    accept the same character set with shorter caps: 100 characters per
    value, 64 per label, up to 10 labels; so do `glab ci list --name` and
-   the job name of `glab ci artifact`. The other read-only
+   the job name of `glab ci artifact`, and the `stage` and `name` filters
+   on a commit's statuses. The branch, tag and protected-branch lists'
+   `search` takes a name fragment of up to 100 characters (letters,
+   digits, `._/-`, plus `*` for protected branches and an optional `^`/`$`
+   anchor for branches and tags). The opaque paging tokens are bounded the
+   same way: `page_token` on branches and tags is ref-shaped (up to 250
+   characters), and on the tree a 40-character hex object id. Changelog
+   `trailer` (up to 64 characters) and `config_file` (a path) are short
+   strings of the same kind. The other read-only
    rules only accept ref-, path- and id-shaped values. These values reach the
    GitLab instance's request logs, so a read-only scope is not a zero-write
    channel to whoever can read those logs. Every such request is logged with
@@ -363,11 +371,134 @@ leaked push credential cannot be exercised through the proxy.
 | `pypi` | `pypi.org`, `files.pythonhosted.org` | Simple index (PEP 503), JSON API (project and per-version), and package files. |
 | `crates` | `index.crates.io`, `crates.io`, `static.crates.io` | Sparse index, the API download endpoint, and `.crate` files. |
 | `github` | `api.github.com`, scoped to `scope.repos`/`scope.orgs` | Repo metadata, contents, commits, branches, pulls, issues, and git refs/trees/blobs (read-only). `write: true` adds issue/PR/comment POST/PATCH; `graphql: true` adds unscoped `POST /graphql`. |
-| `gitlab` | the entry's `host:`, scoped to `scope.projects`/`scope.groups` | The `/api/v4/projects/{id}` equivalent of the above: files, commits (the history filterable by ref, time range, path and author), comparing two refs of the project (`repository/compare`, without `from_project_id`), branches, merge requests (with `glab mr list`'s filter parameters, the branch lookup `glab mr view` and friends do without an MR number, `mr view`'s approval state and discussions, an MR's pipelines, its diff as plain text (`raw_diffs`) or per-file JSON (`diffs`), its commits, and its diff versions (`glab mr diff`, `mr note --file`)), issues (with `glab issue list`'s filter parameters) and issue comments, milestone lookup by title, iterations of the project or a scoped group (`glab iteration list [-g]`; `include_ancestors` adds the parent groups' iterations, as with milestones), the project label list (`glab label list` and the label picker of `glab issue create`; like milestones and iterations it also returns the labels of the project's parent groups, since GitLab's `include_ancestor_groups` defaults to true), repository tree/blobs, the language breakdown, CI pipelines, jobs, job logs, commit statuses and artifact download for `glab ci list/get/status/view/trace/artifact`, the project list of a scoped group or subgroup (`GET /api/v4/groups/{group}/projects`, for `glab repo list -g`/`repo clone -g`; by path only, and with GitLab's default `with_shared=true` it also names projects shared into the group from elsewhere), the pipeline schedule list for `glab schedule list` and the pipelines a schedule triggered, linting the committed CI config at a ref (`GET .../ci/lint`, optionally with `dry_run`/`include_jobs`) (all read-only), plus the token's own user (`GET /api/v4/user`, which `glab auth login`/`auth status` need). `write: true` adds issue/MR/note POST/PUT, issue subscribe/unsubscribe, issue time tracking, and `glab ci lint` (`POST .../ci/lint`). |
+| `gitlab` | the entry's `host:`, scoped to `scope.projects`/`scope.groups` | The `/api/v4/projects/{id}` equivalent of the above, plus group-level reads for `scope.groups`, read-only unless `write: true`. See [`gitlab` preset: allowed and denied routes by area](#gitlab-preset-allowed-and-denied-routes-by-area) below. |
 
 Rule definitions live in `registries.py` (`PRESETS`) for registry presets and
 in `services.py` (`_github_rules`, `_gitlab_rules`) for the API presets; git
 history for either is the audit trail for policy changes.
+
+### `gitlab` preset: allowed and denied routes by area
+
+Unless a row says otherwise, a route is relative to
+`/api/v4/projects/{id}`, where `{id}` is an in-scope project's
+`%2F`-encoded path (or its numeric ID, see "Scoping GitHub and GitLab"),
+and is read-only (GET/HEAD). Every query parameter not listed is denied,
+and every listed one has a bounded grammar (ref-, path-, id-shaped values,
+enums, or the capped free text of residual risk #6). Path segments GitLab
+takes as a single segment (file paths, tag names, protected ref names) are
+matched only with `%2F` as the separator, never a literal `/` or any other
+percent-encoding. Commit SHAs in the path are hex only (4–40 characters).
+No DELETE is allowed anywhere. Each area lists what it denies and why;
+anything else not listed is denied as well.
+
+#### General
+
+- `GET /api/v4/user`: the token's own user (`glab auth login`/`auth
+  status`, `--assignee=@me`). No query.
+- The project itself, with `license`, `statistics` and
+  `with_custom_attributes` (`glab issue create` fetches it first), and its
+  language breakdown (`languages`).
+
+#### Repository and commits
+
+| Route | Query parameters | Notes |
+|---|---|---|
+| `repository/files/{path}` | `ref` | File metadata and base64 content. |
+| `repository/files/{path}/raw` | `ref`, `lfs` | Raw content; with `lfs=true` the LFS object this repo's pointer names, after GitLab checks this project may access it. |
+| `repository/files/{path}/blame` | `ref`, `range[start]`, `range[end]` | |
+| `repository/tree` | `ref`, `path`, `recursive`, `pagination=keyset`, `page_token` (hex object id), `page`, `per_page` | |
+| `repository/blobs/{sha}`, `repository/blobs/{sha}/raw` | — | |
+| `repository/commits` | `ref_name`, `since`, `until`, `path`, `author`, `all`, `with_stats`, `first_parent`, `trailers`, `order`, `page`, `per_page` | History, filterable by ref, time range, path and author. |
+| `repository/commits/{sha}` | `stats` | |
+| `repository/commits/{sha}/diff` | `unidiff`, `page`, `per_page` | |
+| `repository/commits/{sha}/refs` | `type` (`branch`, `tag`, `all`), `page`, `per_page` | |
+| `repository/commits/{sha}/comments` | `page`, `per_page` | |
+| `repository/commits/{sha}/sequence` | `first_parent` | |
+| `repository/commits/{sha}/signature` | — | The signer's GPG key id and UID, X.509 certificate or public SSH key, as recorded on the commit. |
+| `repository/commits/{sha}/merge_requests` | `state` (`opened`, `closed`, `locked`, `merged`), `page`, `per_page` | MRs targeting this project that contain the commit. An MR from a fork shows its source project only as an id. |
+| `repository/commits/{sha}/statuses` | `ref`, `stage`, `name`, `pipeline_id`, `all`, `order_by`, `sort`, `page`, `per_page` | `glab ci status/trace`. GitLab looks `pipeline_id` up among this commit's pipelines only. |
+| `repository/commits/{sha}/discussions` (+`/{id}`, `/{id}/notes`, `/{id}/notes/{note_id}`) | `page`, `per_page` on the list | Read only. |
+| `repository/compare` | `from`, `to`, `straight`, `unidiff` | Two refs of this project. |
+| `repository/changed_paths`, `repository/diff_stats` | `from`, `to` (+ `find_renames` on `changed_paths`), `page`, `per_page` | Behind feature flags GitLab ships disabled; usually 404. |
+| `repository/diverging_commits` | `from`, `to`, `max_count` (1–9999) | Behind a disabled-by-default feature flag. GitLab's `max_count=0` means unlimited, so it's denied. |
+| `repository/merge_base` | `refs[]` | |
+| `repository/branches` | `search` (name fragment with optional `^`/`$`), `sort`, `page_token`, `page`, `per_page` | |
+| `repository/branches/{ref}` | — | |
+| `repository/tags` | `search`, `order_by`, `sort`, `page_token`, `page`, `per_page` | Tags carry this project's release notes. |
+| `repository/tags/{tag}` (+`/signature`) | — | |
+| `repository/contributors` | `ref`, `order_by`, `sort`, `page`, `per_page` | Git author names and e-mails with counts, as in the history. |
+| `repository/changelog`, `repository/changelog.txt` | `version` (semver), `from` (SHA), `to`, `date`, `trailer`, `config_file`, `config_file_ref` | Preview only; built from this project's config, commits and MRs. |
+| `repository/archive`, `repository/archive.{format}` | `sha`, `format`, `path` | Formats: `bz2`, `gz`, `tar`, `tar.bz2`, `tar.gz`, `tb2`, `tbz`, `tbz2`, `tgz`, `zip`. |
+| `protected_branches` (+`/{name}`) | `search`, `page`, `per_page` on the list | See the note below. |
+| `protected_tags` (+`/{name}`) | `page`, `per_page` on the list | See the note below. |
+
+Protected branches and tags show access levels and the **ids** of the
+users, groups and deploy keys a rule names (no key material), and each
+level's `access_level_description`, which for such a rule is likely the
+user's or group's name or the deploy key's title, so a group outside the
+scope that a rule names (an invited or shared group) can show up by name.
+The `protected_branches` list also includes rules inherited from the
+project's top-level group (`inherited: true`), which may lie outside the
+scope. Rule names may contain `*` (wildcard rules such as `release-*` are
+looked up by that literal name).
+
+| Denied | Why |
+|---|---|
+| `from_project_id` on `repository/compare` | Compares against another project's ref, reading its history and diffs. |
+| `regex` on `repository/branches` | An arbitrary RE2 expression has no bounded grammar. |
+| `exclude_paths`, `ref_type`, `include_lfs_blobs` on `repository/archive` | Not needed; `exclude_paths` would be another free list. |
+| `pagination=none` on `repository/tree` | Returns a whole recursive tree unpaged. |
+| A non-hex `{sha}` on `blobs/{sha}/raw`, `commits/{sha}/statuses` and commit discussions | GitLab doesn't restrict these segments and passes the value to git as a revision (`HEAD:path` would resolve). The other commit routes are held to hex for consistency. |
+| `POST repository/changelog` | Commits the changelog to the repository. |
+| `POST statuses/{sha}` | Creating a commit status can create a pipeline. |
+| Repository writes: commits, branches, tags, files, cherry-pick, revert; protected branch/tag changes | No repository writes, not even under `write: true`. |
+| Commit comment and discussion writes | Not allowed yet (planned under `write: true`). |
+
+#### Issues and merge requests
+
+- Merge requests: the list, with `glab mr list`'s filter parameters (and
+  the branch lookup `glab mr view` and friends do without an MR number);
+  one MR with `mr view`'s flags; its approval state, discussions,
+  pipelines, diff as plain text (`raw_diffs`) or per-file JSON (`diffs`),
+  commits, and diff versions (`glab mr diff`, `mr note --file`).
+- Issues: the list, with `glab issue list`'s filter parameters; one issue
+  and its comments (`notes`).
+- Planning: milestone lookup by title, iterations
+  (`include_ancestors` adds the parent groups' iterations, as with
+  milestones), and the label list (`glab label list` and the label picker
+  of `glab issue create`; GitLab's `include_ancestor_groups` defaults to
+  true, so the parent groups' labels come along).
+
+#### CI and project
+
+- CI pipelines, jobs, job logs and artifact download for `glab ci
+  list/get/status/view/trace/artifact`, the pipeline schedule list
+  (`glab schedule list`) and the pipelines a schedule triggered, and
+  linting the committed CI config at a ref (`GET ci/lint`, optionally with
+  `dry_run`/`include_jobs`; see "CI lint can reach beyond the `gitlab`
+  scope" below). Pipeline variables and single schedules (which carry
+  variables) are denied: they can hold secrets. Nothing that starts, stops
+  or removes a pipeline or job is allowed.
+
+#### Groups
+
+Only with `scope.groups`, under `/api/v4/groups/{group}` for the scoped
+group or one of its subgroups:
+
+- `projects` (`glab repo list -g`/`repo clone -g`): by path only; with
+  GitLab's default `with_shared=true` it also names projects shared into
+  the group from elsewhere.
+- `iterations` (`glab iteration list -g`).
+
+#### Work items
+
+None yet.
+
+#### Writes (`write: true`)
+
+Issue and MR create/update (POST/PUT), issue comments (POST), issue
+subscribe/unsubscribe and time tracking, and `glab ci lint`
+(`POST ci/lint`).
 
 ### Known client-side friction
 

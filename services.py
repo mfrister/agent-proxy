@@ -172,6 +172,14 @@ GL_PATH = rf"(?:{GL_SEG}(?:(?:/|%2[fF]){GL_SEG}){{0,20}})?"
 # separator has to be an explicit alternative, not a consequence of '%'
 # being a free character, mirroring the npm preset's
 # `/@{NPM_NAME}%2[fF]{NPM_NAME}` rule in registries.py.
+# A path segment GitLab requires as `[^/]+` (repository file path, tag name):
+# GL_SEG pieces joined only by the spelled-out encoded separator, never a
+# literal '/' (GitLab would not route it) and never a free '%' (see above).
+GL_ENC_PATH = rf"{GL_SEG}(?:%2[fF]{GL_SEG}){{0,20}}"
+# A protected branch/tag name: the same, plus '*' for wildcard rules such as
+# release-* (GitLab looks the name up literally).
+GL_PROTECTED_NAME = r"[A-Za-z0-9._*-]{1,100}(?:%2[fF][A-Za-z0-9._*-]{1,100}){0,20}"
+GL_DISCUSSION_ID = r"[0-9a-f]{40}"
 GL_STATE = r"opened|closed|merged|all"
 GL_PER_PAGE = r"[1-9][0-9]{0,2}"
 GL_PAGE = r"[1-9][0-9]{0,3}"
@@ -200,6 +208,14 @@ GL_ISSUE_ORDER = (r"created_at|updated_at|priority|due_date|relative_position|"
                   r"label_priority|milestone_due|popularity|weight|title")
 GL_ISSUE_IN = r"title|description|title,description|description,title"
 GL_ISSUE_TYPE = r"issue|incident|test_case|task"
+# Branch/tag list search: a name fragment with GitLab's optional ^/$ anchors
+# (it is not a regex). Branch/tag names only, so no spaces.
+GL_REF_SEARCH = r"\^?[A-Za-z0-9._/-]{1,100}\$?"
+# Changelog version (GitLab's unbounded_semver_regex, with bounded parts).
+GL_SEMVER = (r"\d{1,9}\.\d{1,9}\.\d{1,9}"
+             r"(?:-[0-9A-Za-z.-]{1,64})?(?:\+[0-9A-Za-z.-]{1,64})?")
+GL_DATE_OR_TIMESTAMP = rf"\d{{4}}-\d{{2}}-\d{{2}}|{GL_TIMESTAMP}"
+GL_ARCHIVE_FORMAT = r"bz2|gz|tar|tar\.bz2|tar\.gz|tb2|tbz|tbz2|tgz|zip"
 # Query vocabularies for _gitlab_rules: each rule's query is the merge of a
 # few of these (plus rule-specific keys); _gl_query refuses to merge two
 # parts that name the same key, so a vocabulary can't silently override
@@ -376,6 +392,7 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
     p = _GLScope(f"/api/v4/projects/{project_id}")
     mr = f"/merge_requests/{GL_IID}"
     issue = f"/issues/{GL_IID}"
+    commit = f"/repository/commits/{GL_SHA}"
 
     rules = [
         # The token's own user: glab calls this on `auth login`/`auth status`
@@ -389,6 +406,13 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
 
         # ── Repository ──
         p.get(f"/repository/files/{GL_PATH}", {"ref": GL_REF}),
+        # Raw file and blame. GitLab routes the file path only %2F-encoded.
+        # lfs=true serves the LFS object this repo's pointer names, after
+        # GitLab checks that this project may access it.
+        p.get(f"/repository/files/{GL_ENC_PATH}/raw", {"ref": GL_REF, "lfs": GL_BOOL}),
+        p.get(f"/repository/files/{GL_ENC_PATH}/blame",
+              {"ref": GL_REF, "range[start]": r"[1-9][0-9]{0,6}",
+               "range[end]": r"[1-9][0-9]{0,6}"}),
         # Commit history; the filters narrow it by time, file, author name or
         # email (free text), and widen it at most to every in-project ref.
         p.get("/repository/commits",
@@ -398,14 +422,76 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
                "with_stats": GL_BOOL, "first_parent": GL_BOOL,
                "trailers": GL_BOOL, "order": "default|topo"},
               GL_Q_PAGE),
-        p.get(f"/repository/commits/{GL_SHA}"),
+        # One commit and what hangs off it. Hex SHAs only: some of these
+        # routes would also resolve a revision expression in the segment.
+        p.get(commit, {"stats": GL_BOOL}),
+        p.get(f"{commit}/diff", GL_Q_UNIDIFF, GL_Q_PAGE),
+        p.get(f"{commit}/refs", {"type": "branch|tag|all"}, GL_Q_PAGE),
+        p.get(f"{commit}/comments", GL_Q_PAGE),
+        p.get(f"{commit}/sequence", {"first_parent": GL_BOOL}),
+        # The signer's key id/UID or public key, as recorded on the commit.
+        p.get(f"{commit}/signature"),
+        # MRs targeting this project that contain the commit (GitLab's finder
+        # is limited to this project; a fork source shows only as an id).
+        # GitLab doesn't validate state, so the proxy does.
+        p.get(f"{commit}/merge_requests", {"state": "opened|closed|locked|merged"},
+              GL_Q_PAGE),
+        # Commit discussions, read-only.
+        p.get(f"{commit}/discussions", GL_Q_PAGE),
+        p.get(f"{commit}/discussions/{GL_DISCUSSION_ID}"),
+        p.get(f"{commit}/discussions/{GL_DISCUSSION_ID}/notes"),
+        p.get(f"{commit}/discussions/{GL_DISCUSSION_ID}/notes/{GL_ID}"),
         # Commits and diff between two refs/SHAs of the project. from_project_id
         # (compare against another project's ref) stays out: it would read
         # that project's history and diffs.
         p.get("/repository/compare",
               {"from": GL_REF, "to": GL_REF, "straight": GL_BOOL}, GL_Q_UNIDIFF),
-        p.get("/repository/branches", GL_Q_PAGE),
+        # Two refs of the project: changed paths, per-file stats, ahead/behind
+        # counts (all three behind feature flags GitLab ships disabled, so
+        # usually 404), and their merge base. max_count=0 would mean
+        # unlimited, so it's capped.
+        p.get("/repository/changed_paths",
+              {"from": GL_REF, "to": GL_REF, "find_renames": GL_BOOL}, GL_Q_PAGE),
+        p.get("/repository/diff_stats", {"from": GL_REF, "to": GL_REF}, GL_Q_PAGE),
+        p.get("/repository/diverging_commits",
+              {"from": GL_REF, "to": GL_REF, "max_count": r"[1-9][0-9]{0,3}"}),
+        p.get("/repository/merge_base", {"refs[]": GL_REF}),
+        # The branch list's regex filter stays out: an arbitrary RE2
+        # expression can't be bounded to a grammar.
+        p.get("/repository/branches",
+              {"search": GL_REF_SEARCH, "sort": "name_asc|updated_asc|updated_desc",
+               "page_token": GL_REF},
+              GL_Q_PAGE),
         p.get(f"/repository/branches/{GL_REF}"),
+        # Tags carry their release notes (this project's releases only).
+        p.get("/repository/tags",
+              {"order_by": "name|updated|version", "search": GL_REF_SEARCH,
+               "page_token": GL_REF},
+              GL_Q_SORT, GL_Q_PAGE),
+        p.get(f"/repository/tags/{GL_ENC_PATH}"),
+        p.get(f"/repository/tags/{GL_ENC_PATH}/signature"),
+        # Git author names and e-mails with commit counts, as in the history.
+        p.get("/repository/contributors",
+              {"ref": GL_REF, "order_by": "email|name|commits"}, GL_Q_SORT, GL_Q_PAGE),
+        # Changelog preview, built from this project's config, commits and
+        # MRs (Markdown in JSON, or plain with .txt). The POST, which
+        # commits the changelog, stays out.
+        p.get(r"/repository/changelog(?:\.txt)?",
+              {"version": GL_SEMVER, "from": GL_SHA, "to": GL_REF,
+               "date": GL_DATE_OR_TIMESTAMP, "trailer": r"[A-Za-z0-9-]{1,64}",
+               "config_file": GL_PATH, "config_file_ref": GL_REF}),
+        # Source archive of a ref, optionally of a subdirectory. exclude_paths
+        # stays out (not needed; one more free list).
+        p.get(rf"/repository/archive(?:\.(?:{GL_ARCHIVE_FORMAT}))?",
+              {"sha": GL_REF, "format": GL_ARCHIVE_FORMAT, "path": GL_PATH}),
+        # Protection rules and who may push/merge/create: access levels and
+        # the ids (and display names) of users, groups and deploy keys.
+        # The list includes rules inherited from the top-level group.
+        p.get("/protected_branches",
+              {"search": r"[A-Za-z0-9._/*-]{1,100}"}, GL_Q_PAGE),
+        p.get(f"/protected_branches/{GL_PROTECTED_NAME}"),
+        p.get("/protected_tags", GL_Q_PAGE),
+        p.get(f"/protected_tags/{GL_PROTECTED_NAME}"),
 
         # ── Merge requests ──
         p.get("/merge_requests", GL_Q_MR_FILTERS, GL_Q_PAGE),
@@ -489,11 +575,24 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
         # glab ci artifact / job artifact <ref> <job>; the ref is sent unescaped.
         p.get(f"/jobs/artifacts/{GL_REF}/download", {"job": GL_FILTER_TEXT}),
         # glab ci status/trace list external jobs of a pipeline's commit.
-        p.get(f"/repository/commits/{GL_SHA}/statuses", {"all": GL_BOOL}, GL_Q_PAGE),
+        # GitLab looks pipeline_id up among this commit's pipelines only.
+        p.get(f"{commit}/statuses",
+              {"all": GL_BOOL, "ref": GL_REF, "stage": GL_FILTER_TEXT,
+               "name": GL_FILTER_TEXT, "pipeline_id": GL_ID,
+               "order_by": "id|pipeline_id"},
+              GL_Q_SORT, GL_Q_PAGE),
 
         # ── Repository (continued) and project metadata ──
-        p.get("/repository/tree", {"ref": GL_REF, "path": GL_PATH}, GL_Q_PAGE),
+        # Keyset paging only: pagination=none (with recursive) would return
+        # a whole tree unpaged. page_token is a tree entry's object id.
+        p.get("/repository/tree",
+              {"ref": GL_REF, "path": GL_PATH, "recursive": GL_BOOL,
+               "pagination": "keyset", "page_token": r"[0-9a-f]{40}"},
+              GL_Q_PAGE),
         p.get(f"/repository/blobs/{GL_SHA}"),
+        # Hex object ids only: GitLab passes the segment to git as a
+        # revision, so rev:path would resolve too.
+        p.get(f"/repository/blobs/{GL_SHA}/raw"),
         # The project's language breakdown (percentages only).
         p.get("/languages"),
     ]

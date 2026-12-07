@@ -358,7 +358,154 @@ def _gitlab_eval(scope, flags, method, path, body_len=0, content_type=None,
     )
 
 
+# Must-allow and must-deny tables for the scoped gitlab preset, one block
+# per API area. Each entry is (method, path); a path starting with "/api/"
+# is used as is, any other path is relative to the in-scope project
+# _GL_PROJECT. _GL_TABLE_SCOPE also scopes the group team/sandbox, for
+# group-level entries. Allowed reads are checked without flags, allowed
+# writes with write: true; denials are always checked with write: true, so
+# no write rule can open them either.
+_GL_PROJECT = "/api/v4/projects/team%2Fbackend"
+_GL_TABLE_SCOPE = {"projects": ["team/backend"], "groups": ["team/sandbox"]}
+_GL_SHA = "0123abcd"
+_GL_FULL_SHA = "0123456789abcdef0123456789abcdef01234567"
+
+GITLAB_MUST_ALLOW = [
+    # ── Repository and commits ──
+    ("GET", "/repository/files/lib%2Fapp.rb/raw?lfs=true&ref=main"),
+    ("HEAD", "/repository/files/README.md/raw"),
+    ("GET", "/repository/files/lib%2Fapp.rb/blame?range%5Bend%5D=20&range%5Bstart%5D=1"
+            "&ref=feature%2Fx"),
+    ("GET", f"/repository/blobs/{_GL_SHA}/raw"),
+    ("GET", f"/repository/commits/{_GL_SHA}?stats=false"),
+    ("GET", f"/repository/commits/{_GL_SHA}/diff?page=1&per_page=20&unidiff=true"),
+    ("GET", f"/repository/commits/{_GL_SHA}/refs?per_page=50&type=branch"),
+    ("GET", f"/repository/commits/{_GL_SHA}/comments?page=2"),
+    ("GET", f"/repository/commits/{_GL_SHA}/sequence?first_parent=true"),
+    ("GET", f"/repository/commits/{_GL_SHA}/signature"),
+    ("GET", f"/repository/commits/{_GL_SHA}/merge_requests?per_page=20&state=merged"),
+    ("GET", f"/repository/commits/{_GL_SHA}/statuses?all=true&name=rspec+unit"
+            "&order_by=pipeline_id&pipeline_id=123&ref=main&sort=desc&stage=test"),
+    ("GET", f"/repository/commits/{_GL_SHA}/discussions?per_page=20"),
+    ("GET", f"/repository/commits/{_GL_SHA}/discussions/{_GL_FULL_SHA}"),
+    ("GET", f"/repository/commits/{_GL_SHA}/discussions/{_GL_FULL_SHA}/notes"),
+    ("GET", f"/repository/commits/{_GL_SHA}/discussions/{_GL_FULL_SHA}/notes/9"),
+    ("GET", "/repository/changed_paths?find_renames=true&from=main&per_page=100"
+            "&to=feature%2Fx"),
+    ("GET", "/repository/diff_stats?from=v1.0&to=v1.1"),
+    ("GET", "/repository/diverging_commits?from=main&max_count=1000&to=feature%2Fx"),
+    ("GET", "/repository/merge_base?refs%5B%5D=main&refs%5B%5D=feature%2Fx"),
+    ("GET", "/repository/branches?page_token=feature%2Fx&per_page=20&search=%5Efeature"
+            "&sort=updated_desc"),
+    ("GET", "/repository/tags?order_by=version&page_token=v1.2.0&per_page=20"
+            "&search=%5Ev1.&sort=desc"),
+    ("GET", "/repository/tags/v1.2.0"),
+    ("GET", "/repository/tags/release%2F1.0"),
+    ("GET", "/repository/tags/v1.2.0/signature"),
+    ("GET", "/repository/contributors?order_by=commits&ref=main&sort=desc"),
+    ("GET", "/repository/changelog?config_file=.gitlab%2Fchangelog_config.yml"
+            f"&config_file_ref=main&date=2026-10-01T00%3A00%3A00Z&from={_GL_SHA}"
+            "&to=main&trailer=Changelog&version=1.2.0"),
+    ("GET", "/repository/changelog.txt?date=2026-10-01&version=1.2.0-rc.1%2Bbuild.5"),
+    ("GET", "/repository/archive?path=docs&sha=main"),
+    ("GET", "/repository/archive?format=zip&sha=v1.2.0"),
+    ("GET", "/repository/archive.tar.gz?sha=feature%2Fx"),
+    ("HEAD", "/repository/archive.zip"),
+    ("GET", f"/repository/tree?page_token={_GL_FULL_SHA}&pagination=keyset&per_page=100"
+            "&recursive=true&ref=main"),
+    ("GET", "/protected_branches?per_page=20&search=release"),
+    ("GET", "/protected_branches/main"),
+    ("GET", "/protected_branches/release-*"),
+    ("GET", "/protected_branches/release%2F*"),
+    ("GET", "/protected_tags?per_page=20"),
+    ("GET", "/protected_tags/v*"),
+]
+
+GITLAB_MUST_DENY = [
+    # ── Repository and commits ──
+    # an arbitrary RE2 expression has no bounded grammar
+    ("GET", "/repository/branches?regex=%5Efeature"),
+    ("GET", "/repository/branches?sort=NAME_ASC"),
+    ("GET", "/repository/branches?search=a+b"),
+    ("GET", "/repository/archive?exclude_paths=vendor"),
+    ("GET", "/repository/archive?format=ZIP"),
+    ("GET", "/repository/archive.ZIP"),
+    ("GET", "/repository/archive.rar"),
+    ("GET", "/repository/archive?include_lfs_blobs=false"),
+    # the changelog POST commits to the repository
+    ("POST", "/repository/changelog"),
+    ("GET", "/repository/changelog?version=latest"),
+    ("GET", "/repository/changelog?from=main&version=1.0.0"),
+    # creating a commit status can create a pipeline
+    ("POST", f"/statuses/{_GL_SHA}"),
+    ("POST", f"/repository/commits/{_GL_SHA}/statuses"),
+    # comparing against another project would read its history
+    ("GET", "/repository/compare?from=main&from_project_id=9&to=main"),
+    # GitLab resolves the blob segment as a revision expression
+    ("GET", "/repository/blobs/main/raw"),
+    ("GET", "/repository/blobs/HEAD:config.yml/raw"),
+    ("GET", "/repository/blobs/HEAD%3Aconfig.yml/raw"),
+    ("GET", "/repository/commits/main/statuses"),
+    ("GET", "/repository/commits/main/discussions"),
+    ("GET", f"/repository/commits/{_GL_SHA}/discussions/abc"),
+    ("GET", f"/repository/commits/{_GL_SHA}/discussions/{_GL_FULL_SHA.upper()}"),
+    ("DELETE", f"/repository/commits/{_GL_SHA}/discussions/{_GL_FULL_SHA}/notes/9"),
+    # traversal, plain or encoded, and encodings other than a single %2F
+    ("GET", "/repository/files/../../etc%2Fpasswd/raw"),
+    ("GET", "/repository/files/lib%2F..%2Fapp.rb/raw"),
+    ("GET", "/repository/files/lib%2F%2e%2e%2Fapp.rb/raw"),
+    ("GET", "/repository/files/lib%252Fapp.rb/raw"),
+    ("GET", "/repository/files/lib%5Capp.rb/raw"),
+    ("GET", "/repository/tags/release%2F..%2Fv1"),
+    ("GET", "/protected_branches/release%25"),
+    ("GET", "/repository/tags/release/1.0"),
+    # case and value variants
+    ("GET", "/repository/files/lib%2Fapp.rb/raw?lfs=TRUE"),
+    ("GET", "/repository/files/lib%2Fapp.rb/blame?range%5Bstart%5D=0&ref=main"),
+    ("GET", "/repository/files/lib%2Fapp.rb/blame?range%5Bother%5D=1&ref=main"),
+    ("GET", f"/repository/commits/{_GL_SHA}/merge_requests?state=all"),
+    ("GET", f"/repository/commits/{_GL_SHA}/merge_requests?state=Opened"),
+    ("GET", f"/repository/commits/{_GL_SHA}/refs?type=Branch"),
+    ("GET", f"/repository/commits/{_GL_SHA}/statuses?name=" + "a" * 101),
+    ("GET", f"/repository/commits/{_GL_SHA}/statuses?order_by=name"),
+    ("GET", "/repository/tree?pagination=none&recursive=true"),
+    ("GET", "/repository/tree?pagination=KEYSET"),
+    ("GET", "/repository/tree?page_token=main"),
+    ("GET", "/repository/diverging_commits?from=main&max_count=0&to=x"),
+    ("GET", "/repository/diverging_commits?from=main&max_count=10000&to=x"),
+    ("GET", "/repository/tags?order_by=Name"),
+    # repository writes, and protection changes
+    ("POST", "/repository/commits"),
+    ("POST", "/repository/branches"),
+    ("POST", "/repository/tags"),
+    ("DELETE", "/repository/tags/v1.2.0"),
+    ("POST", "/protected_branches"),
+    ("PATCH", "/protected_branches/main"),
+    ("DELETE", "/protected_tags/v*"),
+    # out of scope
+    ("GET", "/api/v4/projects/other%2Fproject/repository/archive.zip"),
+    ("GET", f"/api/v4/projects/other%2Fproject/repository/blobs/{_GL_SHA}/raw"),
+]
+
+
+def _gl_table_path(path):
+    return path if path.startswith("/api/") else _GL_PROJECT + path
+
+
 class TestScopedGitLabRules:
+    @pytest.mark.parametrize("method,path", GITLAB_MUST_ALLOW)
+    def test_must_allow_table(self, method, path):
+        flags = {} if method in ("GET", "HEAD") else {"write": True}
+        result = _gitlab_eval(_GL_TABLE_SCOPE, flags, method, _gl_table_path(path),
+                              content_type="application/json")
+        assert isinstance(result, registries.Allowed), result
+
+    @pytest.mark.parametrize("method,path", GITLAB_MUST_DENY)
+    def test_must_deny_table(self, method, path):
+        result = _gitlab_eval(_GL_TABLE_SCOPE, {"write": True}, method,
+                              _gl_table_path(path), content_type="application/json")
+        assert isinstance(result, registries.Violation)
+
     def test_percent_encoded_project_in_scope_allowed(self):
         scope = {"projects": ["team/backend"]}
         result = _gitlab_eval(scope, {}, "GET", "/api/v4/projects/team%2Fbackend")
