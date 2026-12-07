@@ -620,6 +620,12 @@ class TestScopedGitLabRules:
         "/merge_requests/7/raw_diffs",
         "/merge_requests/7/diffs",
         "/merge_requests/7/diffs?page=2&per_page=20&unidiff=true",
+        "/merge_requests/7/commits",
+        "/merge_requests/7/commits?page=2&per_page=100",
+        "/merge_requests/7/versions",
+        "/merge_requests/7/versions?page=1&per_page=20",
+        "/merge_requests/7/versions/123",
+        "/merge_requests/7/versions/123?unidiff=true",
     ])
     def test_glab_mr_view_allowed(self, path):
         scope = {"projects": ["team/backend"]}
@@ -635,6 +641,11 @@ class TestScopedGitLabRules:
         "/merge_requests/7/diffs?unidiff=maybe",
         "/merge_requests/7/diffs?access_raw_diffs=true",
         "/merge_requests/abc/raw_diffs",
+        "/merge_requests/7/commits?ref_name=main",
+        "/merge_requests/7/commits/abc123",
+        "/merge_requests/7/versions?unidiff=true",
+        "/merge_requests/7/versions/abc",
+        "/merge_requests/7/versions/123/diffs",
     ])
     def test_glab_mr_view_bad_params_denied(self, path):
         scope = {"projects": ["team/backend"]}
@@ -644,6 +655,8 @@ class TestScopedGitLabRules:
     @pytest.mark.parametrize("path", [
         "/api/v4/projects/other%2Fproject/merge_requests/7/raw_diffs",
         "/api/v4/projects/other%2Fproject/merge_requests/7/diffs",
+        "/api/v4/projects/other%2Fproject/merge_requests/7/commits",
+        "/api/v4/projects/other%2Fproject/merge_requests/7/versions/123",
     ])
     def test_mr_diffs_out_of_scope_denied(self, path):
         scope = {"projects": ["team/backend"]}

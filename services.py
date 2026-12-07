@@ -349,6 +349,15 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
         registries._r(f"{base}/merge_requests/{GL_IID}/diffs",
                       query={"unidiff": GL_BOOL, "per_page": GL_PER_PAGE, "page": GL_PAGE},
                       allow_percent=True),
+        # The MR's commits (ids, messages, authors) and its diff versions
+        # (glab mr diff without --raw, and the diff position of glab mr note
+        # --file): the same change as the diffs above, nothing from elsewhere.
+        registries._r(f"{base}/merge_requests/{GL_IID}/commits",
+                      query={"per_page": GL_PER_PAGE, "page": GL_PAGE}, allow_percent=True),
+        registries._r(f"{base}/merge_requests/{GL_IID}/versions",
+                      query={"per_page": GL_PER_PAGE, "page": GL_PAGE}, allow_percent=True),
+        registries._r(f"{base}/merge_requests/{GL_IID}/versions/{GL_ID}",
+                      query={"unidiff": GL_BOOL}, allow_percent=True),
         # glab mr view --comments
         registries._r(f"{base}/merge_requests/{GL_IID}/discussions",
                       query={"sort": GL_SORT, "per_page": GL_PER_PAGE, "page": GL_PAGE},
