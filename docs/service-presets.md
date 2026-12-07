@@ -284,7 +284,14 @@ are auditable after the fact.
    `merge_requests` and `milestones` routes take the same free text as
    their project counterparts, and the group `labels` and
    `subgroups`/`descendant_groups` lists add a `search` of up to 100
-   characters of the same set. The other
+   characters of the same set. The work item lists (project, and group
+   with `scope.groups`) take a `search` of up to 100 characters of the
+   same set, `label_name`, `not[label_name]` and `or[label_names]` (255 per
+   label, up to 20), `milestone_title` and `not[milestone_title]` (255),
+   `status[name]` and custom field names and option values (64), work item
+   type names (64, up to 10), `release_tag` (100, ref-shaped),
+   `my_reaction_emoji`, and an opaque `cursor` (urlsafe base64, up to 1024
+   characters) on the list and on every work item sub-list. The other
    read-only rules only accept ref-, path- and id-shaped values (artifact
    paths, wiki slugs, snippet file paths and release tags included). These values reach the
    GitLab instance's request logs, so a read-only scope is not a zero-write
@@ -328,6 +335,10 @@ are auditable after the fact.
      **from forks outside the group** that target a project in it; such an
      MR names its source only by `source_project_id` and `source_branch`
      (plus SHAs), as on the project list.
+   - Work items: system notes and rendered `title_html` and
+     `description_html` carry the same caveats as on issues, and a work
+     item's `linked_items` and `development` features give counts that
+     include links and MRs in other projects (counts only).
 
    Scoping the token itself (see below) is what bounds all of these.
 
@@ -363,6 +374,14 @@ are auditable after the fact.
    - Release milestones, board lists, labels and (with `include_ancestors`)
      milestones and iterations can come from parent groups outside the
      scope.
+   - A work item's `milestone`, `iteration` and `labels` features can be
+     an ancestor group's: the milestone and iteration come with that
+     group's id and a `web_url` with its path. The `custom_fields` feature
+     lists the **top-level group's custom field definitions** (names,
+     types, select options, applicable types) with the users who created
+     and last changed them; `award_emoji` names the path of the group's
+     custom-emoji page. A work item's `linked_resources` are Zoom URLs that
+     often embed the meeting passcode.
 
 Out of scope entirely (unchanged trust model): prompt injection via *response*
 content, and compromise of a registry itself.
@@ -740,7 +759,68 @@ project whose path equals a group's.
 
 #### Work items
 
-None yet.
+GitLab's experimental work items REST API (hidden from its OpenAPI spec),
+under `-/work_items` of an in-scope project and, only with `scope.groups`,
+of the scoped group or a subgroup (`/api/v4/groups/{group}/-/work_items`).
+`{iid}` is the work item's numeric iid, discussion ids are 40 lowercase hex
+characters, note ids are numeric. Every list pages by `cursor` (an opaque
+urlsafe base64 value of up to 1024 characters) and `per_page`; `page` is
+not accepted. Only the list works on a default 19.6.2 instance (see "Known
+client-side friction").
+
+`features` and `fields` are comma-separated allowlists, matched
+case-sensitively: exact lowercase names joined by a bare `,`. GitLab strips
+and lowercases each name, so the proxy refuses anything it would fold into
+a name (`Hierarchy`, ` hierarchy`, `labels,,x`); percent-encoded names and
+commas are checked after decoding (`%68ierarchy`, `labels%2Chierarchy` are
+refused), every occurrence of a repeated key is checked, and the array
+forms (`features[]=`, `features[x]=`) are refused.
+
+- `features`: `description`, `assignees`, `labels`, `milestone`,
+  `designs`, `time_tracking`, `error_tracking`, `award_emoji`,
+  `development`, `notifications`, `color`, `progress`, `iteration`,
+  `health_status`, `weight`, `requirement_legacy`, `status`,
+  `verification_status`, `linked_items` (counts only), `agent_plan`,
+  `custom_fields`.
+- `fields`: `id`, `global_id`, `iid`, `title`, `state`, `confidential`,
+  `imported`, `hidden`, `lock_version`, `created_at`, `updated_at`,
+  `closed_at`, `title_html`, `author`, `closed_by`, `work_item_type`,
+  `namespace`, `reference`, `web_url`, `web_path`, `user_permissions`,
+  `user_discussions_count`, `has_children`, `features`.
+
+| Route | Query parameters | Notes |
+|---|---|---|
+| `-/work_items` | `features`, `fields`, `order_by` (the sorting keys), `sort`, `cursor`, `per_page`, `pagination=keyset`, and the filters: `ids`, `iids`, `state`, `work_item_type_ids`, `work_item_type_names`, `author_username`, `assignee_usernames`, `assignee_wildcard_id`, `label_name`, `milestone_title`, `milestone_wildcard_id`, `my_reaction_emoji`, `created_*`, `updated_*`, `closed_*`, `due_*` (`_before`/`_after`), `search`, `in`, `timeframe[start]`, `timeframe[end]`, `confidential`, `subscribed`, `parent_ids`, `parent_wildcard_id`, `include_descendant_work_items`, `release_tag`, `release_tag_wildcard_id`, `crm_contact_id`, `crm_organization_id`, `not[...]` and `or[...]` as GitLab declares them; EE `iteration_id`, `iteration_wildcard_id`, `iteration_cadence_id`, `health_status_filter`, `weight`, `weight_wildcard_id`, `custom_field[][...]`, `status[id]`, `status[name]`, `verification_status_widget[verification_status]` | Lists take comma-separated values. The filters only narrow: an id may name an object elsewhere (a parent, an iteration, a CRM contact), but GitLab still filters this container's items by it. |
+| groups: `-/work_items` | as above, plus `include_descendants`, `include_archived` | Items of the group, and with `include_descendants` of its subgroups and projects. |
+| `-/work_items/{iid}` | `features`, `fields` | On show, `agent_plan` adds the plan text and `health_status` the rolled-up counts. |
+| `-/work_items/{iid}/notes` | `order_by`, `sort`, `activity_filter`, `cursor`, `per_page` | System notes can name other projects' objects in their text (residual risk #7); `activity_filter=only_comments` leaves them out. |
+| `-/work_items/{iid}/notes/{id}` | — | |
+| `-/work_items/{iid}/discussions` | `sort`, `activity_filter`, `cursor`, `per_page` | |
+| `-/work_items/{iid}/discussions/{id}` (+`/notes`, `/notes/{note_id}`) | `cursor`, `per_page` on `/notes` | |
+| `-/work_items/{iid}/award_emoji` | `cursor`, `per_page` | GitLab has no single-award or note-award route for work items. |
+| `-/work_items/{iid}/related_branches` | `cursor`, `per_page` | Branches of the item's own project that mention it (empty for group items). |
+| `-/work_items/{iid}/linked_resources` | `cursor`, `per_page` | The item's Zoom meeting links. **A Zoom join URL often carries the meeting passcode** (`?pwd=...`). |
+
+Out-of-scope data these routes can still return: ancestor-group
+milestones, iterations, labels and custom field definitions (residual
+risk #8), titles resolved by `title_html`/`description_html`, and other
+projects' paths in system notes (residual risk #7).
+
+| Denied | Why |
+|---|---|
+| `features=hierarchy` | The **parent** work item (title, reference, namespace path), often in another project or an ancestor group; GitLab only checks that the token can read it. |
+| `features=start_and_due_date` | EE adds the child work item and milestone the dates are rolled up from, which can be in another project or group. |
+| `fields=external_author` | A Service Desk author's e-mail address. |
+| `fields=create_note_email` | The incoming e-mail address, which embeds the user's incoming-email token. |
+| `fields=moved_to_id`, `moved_to_work_item_url`, `duplicated_to_work_item_url` | Another work item, usually in another project. |
+| `include_ancestors` on the group list | GitLab then searches from the root group and lists the **ancestor groups'** items. |
+| `{iid}/children`, `linked_items` | Child and linked items can be in any project or group the token can read. |
+| `{iid}/closing_merge_requests`, `related_merge_requests` | MRs from any project (GitLab deliberately doesn't scope the first). |
+| `{iid}/current_user_todos` | Each to-do embeds its target as the full issue entity (Service Desk e-mail, epic, duplicate link). |
+| `{iid}/email_participants` | External e-mail addresses. |
+| POST (create), PATCH (update), DELETE, children writes | Not even under `write: true`: the response renders whatever features the body's `features` keys name (`{"hierarchy": {}}` shows the parent), and `hierarchy.parent_id`/`linked_items` take global ids of any work item. The body isn't inspected. |
+| `/api/v4/projects/team/backend/-/work_items` (unencoded path) | GitLab routes the unencoded full path here too; the proxy matches only the `%2F` form, as everywhere else. |
+| `/api/v4/namespaces/{id}/-/work_items` | Not needed: the same routes, but the id resolves to a project's namespace as well as a group. |
 
 #### Writes (`write: true`)
 
@@ -797,6 +877,13 @@ subscribe/unsubscribe and time tracking, and `glab ci lint`
 
   Leave `write` off a `gitlab` service whose project or group CI/CD
   variables must stay secret from the agent.
+- **Most work item routes need a feature flag.** GitLab 19.6.2's work
+  items REST API is experimental: only the list (`-/work_items`) works
+  out of the box. Every other allowed work item route (a single item, its
+  notes, discussions, award emoji, related branches and linked resources)
+  answers 404 until an admin enables the `work_item_rest_api` feature flag
+  (off by default; it can be enabled per user). The proxy allows them
+  either way.
 - If a preset pattern turns out too tight for a legitimate workflow, the
   violation shows up in the TUI; temp-allowing the host is the immediate
   escape hatch, and a custom `hosts:` entry (added alongside the preset's

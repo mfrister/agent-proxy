@@ -572,6 +572,52 @@ GITLAB_MUST_ALLOW = [
     ("GET", "/search?scope=users&search=jane"),
     ("GET", "/statistics"),
 
+    # ── Work items ──
+    ("GET", "/-/work_items"),
+    ("HEAD", "/-/work_items"),
+    ("GET", "/-/work_items?state=opened&order_by=updated_at&sort=desc&per_page=50"
+            "&features=description,assignees,labels,milestone,iteration,status"
+            "&fields=id,iid,title,state,web_url,author,namespace,reference"),
+    ("GET", "/-/work_items?cursor=eyJpZCI6IjE0In0%3D&per_page=20&pagination=keyset"),
+    ("GET", "/-/work_items?features=" + ",".join(services.GL_WI_FEATURES)),
+    ("GET", "/-/work_items?fields=" + ",".join(services.GL_WI_FIELDS)),
+    # every occurrence of a repeated key is checked; safe values pass
+    ("GET", "/-/work_items?features=labels&features=weight"),
+    # a percent-encoding of a safe name decodes to that name
+    ("GET", "/-/work_items?features=%6Cabels%2Cweight"),
+    ("GET", "/-/work_items?search=login+timeout&in=title%2Cdescription"
+            "&label_name=bug,priority%3A%3Ahigh&milestone_title=v1.0"
+            "&author_username=jane.doe&assignee_usernames=jane.doe,bob"
+            "&my_reaction_emoji=thumbsup&confidential=false"),
+    ("GET", "/-/work_items?ids=12,13&iids=7,9&work_item_type_names=Issue,Task"
+            "&created_after=2026-01-01T00:00:00Z&due_before=2026-12-31"
+            "&timeframe%5Bstart%5D=2026-01-01&timeframe%5Bend%5D=2026-03-31"
+            "&subscribed=EXPLICITLY_SUBSCRIBED&parent_wildcard_id=None"
+            "&release_tag=v1.2.0&crm_contact_id=3"),
+    ("GET", "/-/work_items?not%5Blabel_name%5D=wontfix&not%5Bauthor_username%5D=bob"
+            "&not%5Bmilestone_wildcard_id%5D=Started&or%5Blabel_names%5D=bug,docs"
+            "&or%5Bassignee_usernames%5D=jane.doe&not%5Bparent_ids%5D=12"),
+    ("GET", "/-/work_items?iteration_wildcard_id=Current&health_status_filter=at_risk"
+            "&weight=3&status%5Bname%5D=In+progress&not%5Bweight%5D=none"
+            "&verification_status_widget%5Bverification_status%5D=passed"
+            "&not%5Bhealth_status_filter%5D=on_track,at_risk&iteration_cadence_id=4"),
+    ("GET", "/-/work_items?custom_field%5B%5D%5Bcustom_field_id%5D=3"
+            "&custom_field%5B%5D%5Bselected_option_ids%5D=1,2"),
+    ("GET", "/-/work_items/7"),
+    ("GET", "/-/work_items/7?features=description,time_tracking,agent_plan,custom_fields"
+            "&fields=title_html,closed_by,has_children"),
+    ("GET", "/-/work_items/7/notes?order_by=updated_at&sort=asc"
+            "&activity_filter=only_comments&cursor=eyJpZCI6IjE0In0&per_page=100"),
+    ("GET", "/-/work_items/7/notes/9"),
+    ("GET", "/-/work_items/7/discussions?sort=desc&activity_filter=all_notes&per_page=20"),
+    ("GET", f"/-/work_items/7/discussions/{_GL_FULL_SHA}"),
+    ("GET", f"/-/work_items/7/discussions/{_GL_FULL_SHA}/notes?cursor=eyJpZCI6IjE0In0"),
+    ("GET", f"/-/work_items/7/discussions/{_GL_FULL_SHA}/notes/9"),
+    ("GET", "/-/work_items/7/award_emoji?per_page=20"),
+    ("GET", "/-/work_items/7/related_branches"),
+    ("GET", "/-/work_items/7/linked_resources?per_page=20"),
+    ("GET", "/api/v4/projects/team%2Fsandbox%2Fapp/-/work_items/7/notes"),
+
     # ── Groups (scope.groups) ──
     ("GET", f"{_GL_GROUP}/issues?in=title%2Cdescription&order_by=created_at"
             "&per_page=30&sort=desc&state=opened"),
@@ -610,6 +656,12 @@ GITLAB_MUST_ALLOW = [
     ("GET", f"{_GL_GROUP}/wikis/home"),
     ("GET", f"{_GL_GROUP}/wikis/dev%2Fsetup?version=0123abcd"),
     ("GET", f"{_GL_GROUP}%2Fsub%2Fdeeper/wikis/dev/setup"),
+    ("GET", f"{_GL_GROUP}/-/work_items?include_descendants=true&include_archived=false"
+            "&state=opened&features=labels&fields=id,title"),
+    ("GET", f"{_GL_GROUP}%2Fsub/-/work_items/7?features=iteration"),
+    ("GET", f"{_GL_GROUP}/-/work_items/7/notes?activity_filter=only_comments"),
+    ("GET", f"{_GL_GROUP}/-/work_items/7/discussions/{_GL_FULL_SHA}/notes/9"),
+    ("GET", f"{_GL_GROUP}/-/work_items/7/award_emoji"),
 ]
 
 GITLAB_MUST_DENY = [
@@ -929,6 +981,91 @@ GITLAB_MUST_DENY = [
     ("GET", "/api/v4/projects/other%2Fproject/members/all"),
     ("GET", "/api/v4/projects/other%2Fproject/snippets/9/raw"),
 
+    # ── Work items ──
+    # items that can be in other projects or groups, or e-mail addresses
+    ("GET", "/-/work_items/7/children"),
+    ("GET", "/-/work_items/7/linked_items"),
+    ("GET", "/-/work_items/7/closing_merge_requests"),
+    ("GET", "/-/work_items/7/related_merge_requests"),
+    ("GET", "/-/work_items/7/current_user_todos"),
+    ("GET", "/-/work_items/7/email_participants"),
+    # no create/update/delete, not even under write: true (the response
+    # renders the features the body names, hierarchy included)
+    ("POST", "/-/work_items"),
+    ("PATCH", "/-/work_items/7"),
+    ("PUT", "/-/work_items/7"),
+    ("DELETE", "/-/work_items/7"),
+    ("POST", "/-/work_items/7/children/12"),
+    ("DELETE", "/-/work_items/7/notes/9"),
+    # routes that don't exist for work items
+    ("GET", "/-/work_items/7/award_emoji/3"),
+    ("GET", "/-/work_items/7/notes/9/award_emoji"),
+    ("GET", "/-/work_items/7/resource_label_events"),
+    # the id is the iid, numeric
+    ("GET", "/-/work_items/gid%3A%2F%2Fgitlab%2FWorkItem%2F12"),
+    ("GET", "/-/work_items/abc"),
+    # features: hierarchy (the parent) and start_and_due_date (the item or
+    # milestone the dates come from) can be outside the scope, in any
+    # spelling GitLab folds to them, alone, in a list, or repeated
+    ("GET", "/-/work_items?features=hierarchy"),
+    ("GET", "/-/work_items?features=start_and_due_date"),
+    ("GET", "/-/work_items/7?features=hierarchy"),
+    ("GET", "/-/work_items/7?features=start_and_due_date"),
+    ("GET", "/-/work_items?features=Hierarchy"),
+    ("GET", "/-/work_items?features=HIERARCHY"),
+    ("GET", "/-/work_items?features=%68ierarchy"),
+    ("GET", "/-/work_items?%66eatures=hierarchy"),
+    ("GET", "/-/work_items?features=labels,hierarchy"),
+    ("GET", "/-/work_items?features=labels%2Chierarchy"),
+    ("GET", "/-/work_items?features=labels,+hierarchy"),
+    ("GET", "/-/work_items?features=labels,%20hierarchy"),
+    ("GET", "/-/work_items?features=labels,hierarchy%20"),
+    ("GET", "/-/work_items?features=labels,%09hierarchy"),
+    ("GET", "/-/work_items?features=labels&features=hierarchy"),
+    ("GET", "/-/work_items?features=hierarchy&features=labels"),
+    ("GET", "/-/work_items/7?features=labels&features=Start_And_Due_Date"),
+    ("GET", "/-/work_items?features%5B%5D=hierarchy"),
+    ("GET", "/-/work_items?features[]=labels"),
+    ("GET", "/-/work_items?features%5B%5D=labels"),
+    ("GET", "/-/work_items?features%5Bhierarchy%5D=1"),
+    ("GET", "/-/work_items?features=Labels"),
+    ("GET", "/-/work_items?features=labels;hierarchy"),
+    ("GET", "/-/work_items?label_name=bug;features=hierarchy"),
+    ("GET", "/-/work_items?search=x;features=hierarchy"),
+    ("GET", "/-/work_items?features=labels,,hierarchy"),
+    # fields: e-mail addresses, the incoming-email token, other items
+    ("GET", "/-/work_items?fields=external_author"),
+    ("GET", "/-/work_items?fields=create_note_email"),
+    ("GET", "/-/work_items/7?fields=moved_to_id"),
+    ("GET", "/-/work_items/7?fields=moved_to_work_item_url"),
+    ("GET", "/-/work_items/7?fields=duplicated_to_work_item_url"),
+    ("GET", "/-/work_items?fields=title,External_Author"),
+    ("GET", "/-/work_items?fields=title%2Ccreate_note_email"),
+    ("GET", "/-/work_items?fields=title&fields=external_author"),
+    ("GET", "/-/work_items?fields%5B%5D=title"),
+    # other values and parameters
+    ("GET", "/-/work_items?page=2"),
+    ("GET", "/-/work_items?pagination=offset"),
+    ("GET", "/-/work_items?cursor=eyJp%2BZCI6"),
+    ("GET", "/-/work_items?subscribed=explicitly_subscribed"),
+    ("GET", "/-/work_items?state=Opened"),
+    ("GET", "/-/work_items?include_ancestors=true"),
+    ("GET", "/-/work_items?include_descendants=true"),
+    ("GET", "/-/work_items?label_name%5B%5D=bug"),
+    ("GET", "/-/work_items/7/notes?page=2"),
+    # the unencoded full path GitLab also routes, and the namespaces prefix
+    # (it resolves project namespaces as well)
+    ("GET", "/api/v4/projects/team/backend/-/work_items"),
+    ("GET", "/api/v4/projects/team/backend/-/work_items/7"),
+    ("GET", "/api/v4/projects/team/sandbox/app/-/work_items"),
+    ("GET", "/api/v4/namespaces/team%2Fbackend/-/work_items"),
+    ("GET", "/api/v4/namespaces/team%2Fbackend/-/work_items/7"),
+    ("GET", "/api/v4/namespaces/team%2Fsandbox/-/work_items"),
+    ("GET", "/api/v4/namespaces/team/sandbox/-/work_items"),
+    ("GET", "/api/v4/projects/other%2Fproject/-/work_items"),
+    ("GET", "/api/v4/projects/team%2Fbackend/-/Work_Items"),
+    ("GET", "/api/v4/projects/team%2Fbackend/work_items"),
+
     # ── Groups (scope.groups) ──
     # the group itself embeds projects shared into it (with_projects defaults
     # to true) and the groups it is shared with
@@ -1023,6 +1160,24 @@ GITLAB_MUST_DENY = [
     ("POST", f"{_GL_GROUP}/boards"),
     ("POST", f"{_GL_GROUP}/wikis"),
     ("DELETE", f"{_GL_GROUP}/members/17"),
+    # work items: ancestors' items, cross-scope sub-routes, writes, the
+    # unencoded path and other groups
+    ("GET", f"{_GL_GROUP}/-/work_items?include_ancestors=true"),
+    ("GET", f"{_GL_GROUP}/-/work_items?include_ancestors=false"),
+    ("GET", f"{_GL_GROUP}/-/work_items?features=hierarchy"),
+    ("GET", f"{_GL_GROUP}/-/work_items/7?features=Start_and_due_date"),
+    ("GET", f"{_GL_GROUP}/-/work_items/7/children"),
+    ("GET", f"{_GL_GROUP}/-/work_items/7/linked_items"),
+    ("GET", f"{_GL_GROUP}/-/work_items/7/closing_merge_requests"),
+    ("GET", f"{_GL_GROUP}/-/work_items/7/related_merge_requests"),
+    ("GET", f"{_GL_GROUP}/-/work_items/7/current_user_todos"),
+    ("GET", f"{_GL_GROUP}/-/work_items/7/email_participants"),
+    ("POST", f"{_GL_GROUP}/-/work_items"),
+    ("PATCH", f"{_GL_GROUP}/-/work_items/7"),
+    ("DELETE", f"{_GL_GROUP}/-/work_items/7"),
+    ("GET", "/api/v4/groups/team/sandbox/-/work_items"),
+    ("GET", "/api/v4/groups/team/-/work_items"),
+    ("GET", "/api/v4/groups/other%2Fgroup/-/work_items"),
 ]
 
 

@@ -230,13 +230,16 @@ GL_Q_UPDATED = {"updated_after": GL_TIMESTAMP, "updated_before": GL_TIMESTAMP}
 GL_PIPELINE_SCOPE = "running|pending|finished|branches|tags"
 # Note lists: oldest/newest first, by creation or last edit; activity_filter
 # keeps only comments or only system notes.
+GL_ACTIVITY_FILTER = "all_notes|only_comments|only_activity"
 GL_Q_NOTE_LIST = {**GL_Q_SORT, "order_by": "created_at|updated_at",
-                  "activity_filter": "all_notes|only_comments|only_activity"}
+                  "activity_filter": GL_ACTIVITY_FILTER}
 # An emoji name (thumbsup, +1, ...), or GitLab's None/Any wildcards.
 GL_EMOJI = r"[a-z0-9_+-]{1,64}|None|Any"
-# The issue list's keyset cursor: urlsafe base64 of a small JSON object
-# (GitLab caps it at 1024 characters). Opaque, so residual risk #6.
-GL_Q_ISSUE_KEYSET = {"pagination": "keyset", "cursor": r"[A-Za-z0-9_-]{1,1024}={0,2}"}
+# A keyset cursor: urlsafe base64 of a small JSON object (GitLab caps it
+# at 1024 characters). Opaque, so residual risk #6.
+GL_CURSOR = r"[A-Za-z0-9_-]{1,1024}={0,2}"
+# The issue list's keyset paging.
+GL_Q_ISSUE_KEYSET = {"pagination": "keyset", "cursor": GL_CURSOR}
 # Issue filters GitLab takes on both the list and issues_statistics. Each one
 # only narrows within the project: an epic or iteration id may name an object
 # elsewhere, but GitLab still filters this project's issues by it.
@@ -361,6 +364,104 @@ GL_Q_SUBGROUPS = {"archived": GL_BOOL, "active": GL_BOOL,
                   "search": GL_FILTER_TEXT, "skip_groups[]": GL_ID,
                   "marked_for_deletion_on": GL_DATE}
 
+
+# ── Work items (/-/work_items) ──
+def _gl_list(item: str, max_items: int) -> str:
+    """A comma-separated list of 1..max_items values matching `item`."""
+    return rf"(?:{item})(?:,(?:{item})){{0,{max_items - 1}}}"
+
+
+# Work item collections page by cursor only (GitLab rejects `page` and
+# any pagination other than keyset).
+GL_Q_WI_PAGE = {"cursor": GL_CURSOR, "per_page": GL_PER_PAGE}
+# `features=` payloads: every one but hierarchy (the parent work item, often
+# in another project or an ancestor group, with its title, reference and
+# namespace) and start_and_due_date (EE: the child item or milestone the
+# dates are rolled up from, which can sit anywhere). milestone, iteration
+# and custom_fields can show ancestor-group milestones, iterations and
+# custom field definitions (metadata, residual risk #8). GitLab strips and
+# lowercases each name; the proxy takes only the exact lowercase names with
+# a bare ',' between them, so no case, whitespace or other spelling of an
+# excluded name gets through.
+GL_WI_FEATURES = (
+    "description", "assignees", "labels", "milestone", "designs",
+    "time_tracking", "error_tracking", "award_emoji", "development",
+    "notifications", "color", "progress", "iteration", "health_status",
+    "weight", "requirement_legacy", "status", "verification_status",
+    "linked_items", "agent_plan", "custom_fields")
+# `fields=`: every base field but external_author (a Service Desk author's
+# e-mail address), create_note_email (embeds the user's incoming-email
+# token) and moved_to_id, moved_to_work_item_url and
+# duplicated_to_work_item_url (another work item, usually elsewhere).
+GL_WI_FIELDS = (
+    "id", "global_id", "iid", "title", "state", "confidential", "imported",
+    "hidden", "lock_version", "created_at", "updated_at", "closed_at",
+    "title_html", "author", "closed_by", "work_item_type", "namespace",
+    "reference", "web_url", "web_path", "user_permissions",
+    "user_discussions_count", "has_children", "features")
+GL_Q_WI_SHOW = {"features": _gl_list("|".join(GL_WI_FEATURES), len(GL_WI_FEATURES)),
+                "fields": _gl_list("|".join(GL_WI_FIELDS), len(GL_WI_FIELDS))}
+GL_IDS = _gl_list(GL_ID, 100)
+GL_USERNAMES = _gl_list(GL_USERNAME, 20)
+GL_WI_TYPE_NAMES = _gl_list(r"[A-Za-z0-9 _-]{1,64}", 10)
+GL_RELEASE_TAGS = _gl_list(r"[A-Za-z0-9._/+-]{1,100}", 20)
+GL_WI_EMOJI = rf"{GL_EMOJI}|NONE|ANY"
+# order_by: WorkItems::SortingKeys (GitLab rejects any its widgets don't
+# define).
+GL_WI_ORDER = (r"created_at|updated_at|closed_at|title|popularity|priority|"
+               r"relative_position|severity|escalation_status|milestone_due|"
+               r"label_priority|due_date|start_date|blocking_issues|status|"
+               r"weight|health_status")
+# The work item list filters (list_params.rb and its EE override). Each
+# one only narrows the project's or group's items: ids, parent ids,
+# iteration, CRM and custom field ids may name objects elsewhere, but GitLab
+# still filters this container's work items by them. Arrays are
+# comma-separated strings (milestone_title is a single title).
+GL_Q_WI_FILTERS = {
+    "ids": GL_IDS, "iids": GL_IDS, "state": "opened|closed|all",
+    "work_item_type_ids": GL_IDS, "work_item_type_names": GL_WI_TYPE_NAMES,
+    "author_username": GL_USERNAME, "assignee_usernames": GL_USERNAMES,
+    "assignee_wildcard_id": "None|Any|Me",
+    "label_name": GL_LABELS, "milestone_title": GL_TEXT,
+    "milestone_wildcard_id": GL_MILESTONE_WILDCARD,
+    "my_reaction_emoji": GL_WI_EMOJI,
+    **{f"{what}_{when}": GL_DATE_OR_TIMESTAMP
+       for what in ("created", "updated", "closed", "due")
+       for when in ("before", "after")},
+    "search": GL_FILTER_TEXT, "in": GL_SEARCH_IN,
+    "timeframe[start]": GL_DATE, "timeframe[end]": GL_DATE,
+    "confidential": GL_BOOL,
+    "subscribed": "EXPLICITLY_SUBSCRIBED|EXPLICITLY_UNSUBSCRIBED",
+    "parent_ids": GL_IDS, "parent_wildcard_id": "None|Any",
+    "include_descendant_work_items": GL_BOOL,
+    "release_tag": GL_RELEASE_TAGS, "release_tag_wildcard_id": "None|Any",
+    "crm_contact_id": GL_ID, "crm_organization_id": GL_ID,
+    "not[assignee_usernames]": GL_USERNAMES, "not[author_username]": GL_USERNAMES,
+    "not[label_name]": GL_LABELS, "not[milestone_title]": GL_TEXT,
+    "not[milestone_wildcard_id]": "Started|Upcoming",
+    "not[my_reaction_emoji]": GL_WI_EMOJI, "not[parent_ids]": GL_IDS,
+    "not[release_tag]": GL_RELEASE_TAGS, "not[work_item_type_ids]": GL_IDS,
+    "not[work_item_type_names]": GL_WI_TYPE_NAMES,
+    "or[assignee_usernames]": GL_USERNAMES, "or[author_usernames]": GL_USERNAMES,
+    "or[label_names]": GL_LABELS,
+    # EE
+    "iteration_id": GL_ID, "iteration_wildcard_id": "None|Any|Current",
+    "iteration_cadence_id": GL_IDS,
+    "health_status_filter": "none|any|on_track|needs_attention|at_risk",
+    "weight": r"\d{1,4}|none|any", "weight_wildcard_id": "None|Any",
+    "custom_field[][custom_field_id]": GL_ID,
+    "custom_field[][custom_field_name]": GL_FILTER_LABEL,
+    "custom_field[][selected_option_ids]": _gl_list(GL_ID, 20),
+    "custom_field[][selected_option_values]": GL_FILTER_LABELS,
+    "status[id]": GL_ID, "status[name]": GL_FILTER_LABEL,
+    "verification_status_widget[verification_status]": "passed|failed|missing",
+    "not[iteration_id]": GL_ID, "not[iteration_wildcard_id]": "None|Any|Current",
+    "not[health_status_filter]": _gl_list("on_track|needs_attention|at_risk", 3),
+    "not[weight]": r"\d{1,4}|none|any"}
+# The group list's subtree switches. include_ancestors stays out: GitLab
+# then searches from the root ancestor and lists the ancestor groups' items.
+GL_Q_WI_GROUP = {"include_descendants": GL_BOOL, "include_archived": GL_BOOL}
+
 _WRITE_BODY = dict(allow_body=True, max_body_bytes=65_536,
                     content_types=["application/json"])
 
@@ -470,39 +571,76 @@ class _GLScope:
 
     def noteable_reads(self, noteable: str, *, notes: tuple | None = (GL_Q_NOTE_LIST,),
                        discussions: tuple = (), award_emoji: bool = True,
-                       events: tuple = ()) -> list[dict]:
+                       events: tuple = (), paging: dict = GL_Q_PAGE,
+                       discussion_notes: tuple = ()) -> list[dict]:
         """GET/HEAD rules for the comment family of one noteable (an issue,
         MR, commit, ...); prefix+noteable is the noteable itself.
 
         - discussions: the list, with these query parts plus paging; one
-          discussion, its notes, and one of its notes;
+          discussion, its notes (with the discussion_notes query parts),
+          and one of its notes;
         - notes (None: no notes routes): the list, with these query parts
           plus paging, and one note;
         - award_emoji: the noteable's award emoji and, with notes, each
           note's: a list (paging) and one award;
         - events: resource event kinds ("label", "state", ...), each as
           resource_{kind}_events: a list (paging) and one event.
-        Single objects take no query.
+        `paging` is the list routes' paging vocabulary. Single objects take
+        no query.
         """
         n = noteable
         disc = f"{n}/discussions/{GL_DISCUSSION_ID}"
-        rules = [self.get(f"{n}/discussions", *discussions, GL_Q_PAGE),
-                 self.get(disc), self.get(f"{disc}/notes"),
+        rules = [self.get(f"{n}/discussions", *discussions, paging),
+                 self.get(disc), self.get(f"{disc}/notes", *discussion_notes),
                  self.get(f"{disc}/notes/{GL_ID}")]
         awardables = [n]
         if notes is not None:
-            rules += [self.get(f"{n}/notes", *notes, GL_Q_PAGE),
+            rules += [self.get(f"{n}/notes", *notes, paging),
                       self.get(f"{n}/notes/{GL_ID}")]
             awardables.append(f"{n}/notes/{GL_ID}")
         if award_emoji:
             for a in awardables:
-                rules += [self.get(f"{a}/award_emoji", GL_Q_PAGE),
+                rules += [self.get(f"{a}/award_emoji", paging),
                           self.get(f"{a}/award_emoji/{GL_ID}")]
         if events:
             kinds = "|".join(events)
-            rules += [self.get(f"{n}/resource_(?:{kinds})_events", GL_Q_PAGE),
+            rules += [self.get(f"{n}/resource_(?:{kinds})_events", paging),
                       self.get(f"{n}/resource_(?:{kinds})_events/{GL_ID}")]
         return rules
+
+    def work_item_reads(self, *list_query: dict) -> list[dict]:
+        """GET/HEAD rules for the scope's work items (prefix+/-/work_items),
+        the experimental REST API GitLab hides from its OpenAPI spec. Every
+        route but the list needs the work_item_rest_api feature flag.
+        `list_query` adds container-specific list parameters.
+
+        Left out, since their items can be in other projects or groups (or
+        hold e-mail addresses): children, linked_items,
+        closing_merge_requests, related_merge_requests, current_user_todos
+        (the to-do's target is the full issue entity) and
+        email_participants. Create, update and delete are left out too:
+        the response renders whatever features the body's `features` keys
+        name, hierarchy included, and the body isn't inspected.
+        """
+        wi = f"/-/work_items/{GL_IID}"
+        return [
+            self.get("/-/work_items", GL_Q_WI_FILTERS, GL_Q_WI_SHOW, GL_Q_WI_PAGE,
+                     {"order_by": GL_WI_ORDER, "pagination": "keyset"},
+                     GL_Q_SORT, *list_query),
+            self.get(wi, GL_Q_WI_SHOW),
+            # Comments: system notes can name other projects' objects in
+            # their text (residual risk #7). Work items have no
+            # award_emoji/{id} and no award emoji on notes.
+            *self.noteable_reads(wi, discussions=(GL_Q_SORT,
+                                                  {"activity_filter": GL_ACTIVITY_FILTER}),
+                                 award_emoji=False, paging=GL_Q_WI_PAGE,
+                                 discussion_notes=(GL_Q_WI_PAGE,)),
+            self.get(f"{wi}/award_emoji", GL_Q_WI_PAGE),
+            # Branches of the item's own project that mention it (empty for
+            # group items), and its Zoom links (which may carry a meeting
+            # passcode).
+            self.get(f"{wi}/(?:related_branches|linked_resources)", GL_Q_WI_PAGE),
+        ]
 
 
 def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
@@ -866,6 +1004,9 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
                "author_username": GL_USERNAME, "not[author_username]": GL_USERNAME,
                "label_name[]": GL_FILTER_LABEL},
               GL_Q_PAGE),
+
+        # ── Work items ──
+        *p.work_item_reads(),
     ]
 
     if group_id is not None:
@@ -932,6 +1073,9 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
             # The group wiki, raw only, as on projects.
             g.get("/wikis", {"with_content": GL_BOOL}),
             g.get(f"/wikis/{GL_NONEMPTY_PATH}", {"version": r"[0-9a-f]{7,64}"}),
+            # Work items of the group (and, with include_descendants, of its
+            # subgroups and projects), as on projects.
+            *g.work_item_reads(GL_Q_WI_GROUP),
         ]
 
     request_headers = {"private-token"}
