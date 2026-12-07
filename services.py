@@ -316,6 +316,13 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
                              "per_page": GL_PER_PAGE, "page": GL_PAGE},
                       allow_percent=True),
         registries._r(f"{base}/repository/commits/{GL_SHA}", allow_percent=True),
+        # Commits and diff between two refs/SHAs of the project. from_project_id
+        # (compare against another project's ref) stays out: it would read
+        # that project's history and diffs.
+        registries._r(f"{base}/repository/compare",
+                      query={"from": GL_REF, "to": GL_REF, "straight": GL_BOOL,
+                             "unidiff": GL_BOOL},
+                      allow_percent=True),
         registries._r(f"{base}/repository/branches",
                       query={"per_page": GL_PER_PAGE, "page": GL_PAGE}, allow_percent=True),
         registries._r(f"{base}/repository/branches/{GL_REF}", allow_percent=True),

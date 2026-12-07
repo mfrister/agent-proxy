@@ -503,6 +503,29 @@ class TestScopedGitLabRules:
         result = _gitlab_eval(scope, {}, "GET", path)
         assert isinstance(result, registries.Violation)
 
+    @pytest.mark.parametrize("query", [
+        "from=0123abcd&to=4567cdef",
+        "from=main&to=feature%2Fx",
+        "from=v1.0&straight=true&to=v1.1&unidiff=true",
+    ])
+    def test_compare_allowed(self, query):
+        scope = {"projects": ["team/backend"]}
+        path = f"/api/v4/projects/team%2Fbackend/repository/compare?{query}"
+        result = _gitlab_eval(scope, {}, "GET", path)
+        assert isinstance(result, registries.Allowed)
+
+    @pytest.mark.parametrize("path", [
+        # comparing against another project would read its history
+        "/api/v4/projects/team%2Fbackend/repository/compare?from=main"
+        "&from_project_id=9&to=main",
+        "/api/v4/projects/team%2Fbackend/repository/compare?from=main&straight=maybe&to=x",
+        "/api/v4/projects/other%2Fproject/repository/compare?from=main&to=dev",
+    ])
+    def test_compare_denied(self, path):
+        scope = {"projects": ["team/backend"]}
+        result = _gitlab_eval(scope, {}, "GET", path)
+        assert isinstance(result, registries.Violation)
+
     def test_traversal_denied(self):
         scope = {"projects": ["team/backend"]}
         result = _gitlab_eval(
