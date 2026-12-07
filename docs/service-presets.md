@@ -542,7 +542,10 @@ and every listed one has a bounded grammar (ref-, path-, id-shaped values,
 enums, or the capped free text of residual risk #6). Path segments GitLab
 takes as a single segment (file paths, tag names, protected ref names) are
 matched only with `%2F` as the separator, never a literal `/` or any other
-percent-encoding. Commit SHAs in the path are hex only (4–40 characters).
+percent-encoding. The one exception is the file metadata route
+`repository/files/{path}`, which predates this table and also accepts a
+literal `/`; GitLab has no other GET route under `repository/files/` than
+the file, `/raw` and `/blame`, all allowed. Commit SHAs in the path are hex only (4–40 characters).
 No DELETE is allowed anywhere. Each area lists what it denies and why;
 anything else not listed is denied as well.
 
