@@ -279,7 +279,12 @@ are auditable after the fact.
    `search_title`, the project `users` search, the environment `name` and
    `search` (3–100), the deployment `environment` filter and the job name
    (`job`) of the artifact routes take up to 100 characters of the same
-   set, and label titles in the `labels/{title}` path up to 255. The other
+   set, and label titles in the `labels/{title}` path up to 255. With
+   `scope.groups`, the group `issues`, `issues_statistics`,
+   `merge_requests` and `milestones` routes take the same free text as
+   their project counterparts, and the group `labels` and
+   `subgroups`/`descendant_groups` lists add a `search` of up to 100
+   characters of the same set. The other
    read-only rules only accept ref-, path- and id-shaped values (artifact
    paths, wiki slugs, snippet file paths and release tags included). These values reach the
    GitLab instance's request logs, so a read-only scope is not a zero-write
@@ -317,6 +322,12 @@ are auditable after the fact.
      read the referenced object.
    - Approval rules (`approval_state`, `approvals`) can name groups
      outside the scope, with their names and descriptions.
+   - The group `issues` and `merge_requests` lists (with `scope.groups`)
+     carry the same epic, `service_desk_reply_to` and `description_html`
+     caveats as the project lists. The group MR list also includes MRs
+     **from forks outside the group** that target a project in it; such an
+     MR names its source only by `source_project_id` and `source_branch`
+     (plus SHAs), as on the project list.
 
    Scoping the token itself (see below) is what bounds all of these.
 
@@ -340,7 +351,10 @@ are auditable after the fact.
      group's users, GitLab adds each member's private **e-mail**, and with
      `read_group_saml_identity` their **SAML/SCIM identity** (`extern_uid`);
      owners and admins also see `two_factor_enabled`. `members/all`
-     includes users who get access through parent and invited groups.
+     includes users who get access through parent and invited groups; on
+     a scoped group (`scope.groups`) that is the membership roster of its
+     **ancestor groups and of groups invited into it**, as users with
+     their access levels.
    - User-entered URLs come along as data: environment `external_url`,
      release asset link URLs, and whatever job logs, artifacts, test
      reports, wiki pages and snippets contain. Masked CI variables stay
@@ -683,6 +697,46 @@ group or one of its subgroups:
   GitLab's default `with_shared=true` it also names projects shared into
   the group from elsewhere.
 - `iterations` (`glab iteration list -g`).
+
+The group is named by its `%2F`-encoded path only (no numeric id, no
+literal `/`); its own path or a subgroup's at any depth, never an ancestor
+or a sibling that merely shares a prefix (`team-evil` when `team` is
+scoped). A projects-only scope opens none of these routes, even for a
+project whose path equals a group's.
+
+| Route | Query parameters | Notes |
+|---|---|---|
+| `issues` | as the project `issues` list, plus `non_archived`; no `pagination=keyset`/`cursor` | Issues of the group's and its subgroups' projects (GitLab always includes subgroups; projects shared into the group are not included). Same entity caveats as the project list (residual risk #7). |
+| `issues_statistics` | the project `issues_statistics` filters, plus `non_archived` | Counts only. |
+| `merge_requests` | as the project `merge_requests` list, plus `non_archived` | MRs whose target project is in the subtree, **including MRs from forks outside it** (shown by `source_project_id` and branch only; residual risk #7). |
+| `milestones` | as the project `milestones` list | The group's own milestones; `include_ancestors` (and `include_parent_milestones`) adds the parent groups', as on projects. |
+| `milestones/{id}` | — | The group's own milestones only. |
+| `milestones/{id}/issues`, `merge_requests` | `page`, `per_page` | GitLab lists only the group's direct projects' issues and MRs, not its subgroups'. |
+| `labels` | `include_ancestor_groups`, `include_descendant_groups`, `only_group_labels`, `archived`, `search`, `page`, `per_page` | GitLab's `include_ancestor_groups` defaults to true (parent groups' labels, metadata only, as on projects); descendant groups and their projects stay inside the subtree. |
+| `labels/{id or title}` | `include_ancestor_groups`, `include_descendant_groups`, `only_group_labels` | Encoded as on projects. |
+| `subgroups`, `descendant_groups` | `archived`, `active`, `owned`, `visibility`, `order_by` (`name`, `path`, `id`, `similarity`), `sort`, `min_access_level`, `search`, `skip_groups[]`, `marked_for_deletion_on`, `page`, `per_page` | GitLab keeps the parent filter whatever `owned` picks as the base set. Group objects can show LDAP/SAML group links. |
+| `members`, `members/all` | `user_ids[]`, `page`, `per_page`; `state` on `members/all` | As on projects: `members/all` adds members of **parent groups and of groups invited into this group** (as users); e-mails and SAML identities per residual risk #8. |
+| `members/{user_id}`, `members/all/{user_id}` | — | |
+| `boards` (+`/{id}`), `boards/{id}/lists` (+`/{list_id}`) | `page`, `per_page` on the lists | The group's own boards; lists' labels and milestones may come from parent groups. |
+| `releases` | `simple`, `sort`, `page`, `per_page` | Releases of the subtree's projects; release milestones may be parent-group milestones (with issue counts). |
+| `wikis` | `with_content` | The group wiki (Premium). |
+| `wikis/{slug}` | `version` (hex SHA of the wiki repository) | Raw content. |
+
+| Denied | Why |
+|---|---|
+| `GET groups/{group}` (the group itself) | GitLab's default `with_projects=true` embeds `shared_projects`, full objects of projects outside the subtree shared into the group; `shared_with_groups` names outside groups; owners get the `runners_token`. A required `with_projects=false` can't be expressed. |
+| `projects/shared`, `groups/shared`, `invited_groups` | Projects and groups outside the subtree, by definition. |
+| `epics` and `-/epics` with everything below them | The deprecated epics REST: epic issues and child epics come from any hierarchy (`epics/{iid}/issues`, `epics/{iid}/epics`, `related_epics`); the rest isn't needed. |
+| `variables`, `hooks`, `access_tokens`, `deploy_tokens`, `runners`, `clusters`, `integrations` | Secrets, tokens, outbound integrations and infrastructure, as on projects. |
+| `top_level_only` on `subgroups`, `descendant_groups` | GitLab drops the parent filter and lists every top-level group the token can see. |
+| `all_available` on `subgroups`, `descendant_groups` | With the `namespaces_advanced_groups_finder` flag on, the list comes from a search backend whose parent filter wasn't verified against 19.6.2. |
+| `statistics`, `custom_attributes`, `with_custom_attributes`, `repository_storage` on `subgroups`, `descendant_groups` | Admin-only data or an unbounded object. |
+| `include_descendants` on `milestones` | GitLab also adds milestones of projects shared into the group, from outside the subtree. |
+| `with_counts` on `labels` | A parent group's label is counted across that group's projects, outside the subtree. |
+| `skip_users[]`, `query`, `with_saml_identity`, `show_seat_info` on `members`, `members/all` | As on projects. |
+| `with_merge_status_recheck` on `merge_requests` | Makes GitLab recompute mergeability, as on projects. |
+| `render_html` on wikis, `include_html_description` on releases | Rendered references can resolve the titles of objects in other projects. |
+| Group writes (labels, milestones, members, subgroups, boards, wikis, ...) | No group edits, not even under `write: true`. |
 
 #### Work items
 

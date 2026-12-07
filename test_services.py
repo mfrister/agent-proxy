@@ -369,6 +369,7 @@ _GL_PROJECT = "/api/v4/projects/team%2Fbackend"
 _GL_TABLE_SCOPE = {"projects": ["team/backend"], "groups": ["team/sandbox"]}
 _GL_SHA = "0123abcd"
 _GL_FULL_SHA = "0123456789abcdef0123456789abcdef01234567"
+_GL_GROUP = "/api/v4/groups/team%2Fsandbox"
 
 GITLAB_MUST_ALLOW = [
     # ── Repository and commits ──
@@ -570,6 +571,45 @@ GITLAB_MUST_ALLOW = [
     ("GET", "/search?scope=commits&search=%22exact+phrase%22&page=2&per_page=20"),
     ("GET", "/search?scope=users&search=jane"),
     ("GET", "/statistics"),
+
+    # ── Groups (scope.groups) ──
+    ("GET", f"{_GL_GROUP}/issues?in=title%2Cdescription&order_by=created_at"
+            "&per_page=30&sort=desc&state=opened"),
+    ("GET", f"{_GL_GROUP}%2Fsub/issues?labels=bug&non_archived=true&assignee_id=Any"
+            "&not%5Blabels%5D=wontfix&with_labels_details=true&page=2"),
+    ("HEAD", f"{_GL_GROUP}/issues"),
+    ("GET", f"{_GL_GROUP}/issues_statistics?confidential=false&milestone=v1.0"
+            "&non_archived=true"),
+    ("GET", f"{_GL_GROUP}/merge_requests?state=opened&per_page=30&draft=false"
+            "&source_project_id=9&non_archived=false&view=simple"),
+    ("GET", f"{_GL_GROUP}/milestones?state=active&include_ancestors=true"
+            "&search=Sprint&sort=due_date_asc&per_page=100"),
+    ("GET", f"{_GL_GROUP}/milestones?include_parent_milestones=true&title=v1.0"),
+    ("GET", f"{_GL_GROUP}/milestones/3"),
+    ("GET", f"{_GL_GROUP}/milestones/3/issues?per_page=100"),
+    ("GET", f"{_GL_GROUP}/milestones/3/merge_requests?page=2"),
+    ("GET", f"{_GL_GROUP}/labels?include_ancestor_groups=false"
+            "&include_descendant_groups=true&only_group_labels=false&search=bug"
+            "&archived=false&per_page=100"),
+    ("GET", f"{_GL_GROUP}/labels/12"),
+    ("GET", f"{_GL_GROUP}/labels/priority%3A%3Ahigh?include_ancestor_groups=false"),
+    ("GET", f"{_GL_GROUP}/subgroups?order_by=name&sort=asc"
+            "&min_access_level=30&search=api&skip_groups%5B%5D=12&per_page=100"),
+    ("GET", f"{_GL_GROUP}/descendant_groups?archived=false&owned=true"
+            "&visibility=private&marked_for_deletion_on=2026-10-01&page=2"),
+    ("GET", f"{_GL_GROUP}/members?per_page=100&user_ids%5B%5D=17"),
+    ("GET", f"{_GL_GROUP}/members/all?state=active&user_ids%5B%5D=17"),
+    ("GET", f"{_GL_GROUP}/members/17"),
+    ("GET", f"{_GL_GROUP}/members/all/17"),
+    ("GET", f"{_GL_GROUP}/boards?per_page=20"),
+    ("GET", f"{_GL_GROUP}/boards/3"),
+    ("GET", f"{_GL_GROUP}/boards/3/lists?page=1"),
+    ("GET", f"{_GL_GROUP}/boards/3/lists/9"),
+    ("GET", f"{_GL_GROUP}/releases?simple=true&sort=desc&per_page=20"),
+    ("GET", f"{_GL_GROUP}/wikis?with_content=false"),
+    ("GET", f"{_GL_GROUP}/wikis/home"),
+    ("GET", f"{_GL_GROUP}/wikis/dev%2Fsetup?version=0123abcd"),
+    ("GET", f"{_GL_GROUP}%2Fsub%2Fdeeper/wikis/dev/setup"),
 ]
 
 GITLAB_MUST_DENY = [
@@ -888,6 +928,101 @@ GITLAB_MUST_DENY = [
     ("GET", "/api/v4/projects/other%2Fproject/search?scope=issues&search=x"),
     ("GET", "/api/v4/projects/other%2Fproject/members/all"),
     ("GET", "/api/v4/projects/other%2Fproject/snippets/9/raw"),
+
+    # ── Groups (scope.groups) ──
+    # the group itself embeds projects shared into it (with_projects defaults
+    # to true) and the groups it is shared with
+    ("GET", _GL_GROUP),
+    ("GET", f"{_GL_GROUP}?with_projects=false"),
+    ("GET", f"{_GL_GROUP}%2Fsub"),
+    # projects and groups outside the subtree
+    ("GET", f"{_GL_GROUP}/projects/shared"),
+    ("GET", f"{_GL_GROUP}/groups/shared"),
+    ("GET", f"{_GL_GROUP}/invited_groups"),
+    # the deprecated epics REST (epic children come from any hierarchy)
+    ("GET", f"{_GL_GROUP}/epics"),
+    ("GET", f"{_GL_GROUP}/-/epics"),
+    ("GET", f"{_GL_GROUP}/epics/3"),
+    ("GET", f"{_GL_GROUP}/epics/3/issues"),
+    ("GET", f"{_GL_GROUP}/epics/3/epics"),
+    ("GET", f"{_GL_GROUP}/epics/3/related_epics"),
+    ("POST", f"{_GL_GROUP}/epics"),
+    # secrets, tokens, integrations, infrastructure
+    ("GET", f"{_GL_GROUP}/variables"),
+    ("GET", f"{_GL_GROUP}/variables/KEY"),
+    ("GET", f"{_GL_GROUP}/hooks"),
+    ("GET", f"{_GL_GROUP}/hooks/9"),
+    ("GET", f"{_GL_GROUP}/access_tokens"),
+    ("GET", f"{_GL_GROUP}/deploy_tokens"),
+    ("GET", f"{_GL_GROUP}/runners"),
+    ("GET", f"{_GL_GROUP}/clusters"),
+    ("GET", f"{_GL_GROUP}/integrations"),
+    ("GET", f"{_GL_GROUP}/integrations/slack"),
+    # outside the subtree: other groups, an ancestor, a prefix-confusion
+    # sibling, a numeric id (not resolved for groups), other encodings
+    ("GET", "/api/v4/groups/other%2Fgroup/issues"),
+    ("GET", "/api/v4/groups/team/issues"),
+    ("GET", "/api/v4/groups/team/members/all"),
+    ("GET", "/api/v4/groups/team%2Fsandbox-evil/issues"),
+    ("GET", "/api/v4/groups/team%2Fsandboxx/merge_requests"),
+    ("GET", "/api/v4/groups/123/issues"),
+    ("GET", "/api/v4/groups/team/sandbox/issues"),
+    ("GET", "/api/v4/groups/team%252Fsandbox/issues"),
+    ("GET", f"{_GL_GROUP}%2F..%2F..%2Fother/issues"),
+    ("GET", f"{_GL_GROUP}%2F%2e%2e%2Fother/issues"),
+    ("GET", f"{_GL_GROUP}%2F/issues"),
+    # case variants of routes and values
+    ("GET", f"{_GL_GROUP}/Issues"),
+    ("GET", f"{_GL_GROUP}/MERGE_REQUESTS"),
+    ("GET", f"{_GL_GROUP}/Epics"),
+    ("GET", f"{_GL_GROUP}/subgroups?order_by=Name"),
+    ("GET", f"{_GL_GROUP}/labels?only_group_labels=TRUE"),
+    ("GET", f"{_GL_GROUP}/issues?non_archived=True"),
+    # refused parameters
+    ("GET", f"{_GL_GROUP}/subgroups?top_level_only=true"),
+    ("GET", f"{_GL_GROUP}/subgroups?all_available=true"),
+    ("GET", f"{_GL_GROUP}/descendant_groups?all_available=false"),
+    ("GET", f"{_GL_GROUP}/subgroups?top_level_only=false"),
+    ("GET", f"{_GL_GROUP}/descendant_groups?top_level_only=true"),
+    ("GET", f"{_GL_GROUP}/subgroups?statistics=true"),
+    ("GET", f"{_GL_GROUP}/subgroups?with_custom_attributes=true"),
+    ("GET", f"{_GL_GROUP}/subgroups?custom_attributes%5Bkey%5D=v"),
+    ("GET", f"{_GL_GROUP}/subgroups?repository_storage=default"),
+    ("GET", f"{_GL_GROUP}/subgroups?include_parent_shared_groups=true"),
+    ("GET", f"{_GL_GROUP}/milestones?include_descendants=true"),
+    ("GET", f"{_GL_GROUP}/labels?with_counts=true"),
+    ("GET", f"{_GL_GROUP}/labels/bug?with_counts=true"),
+    ("GET", f"{_GL_GROUP}/members?skip_users%5B%5D=17"),
+    ("GET", f"{_GL_GROUP}/members/all?skip_users%5B%5D=17"),
+    ("GET", f"{_GL_GROUP}/members?with_saml_identity=true"),
+    ("GET", f"{_GL_GROUP}/members/all?show_seat_info=true"),
+    ("GET", f"{_GL_GROUP}/members?query=jane"),
+    ("GET", f"{_GL_GROUP}/members/all?query=jane"),
+    ("GET", f"{_GL_GROUP}/merge_requests?with_merge_status_recheck=true"),
+    ("GET", f"{_GL_GROUP}/wikis?render_html=true"),
+    ("GET", f"{_GL_GROUP}/wikis/home?render_html=true"),
+    ("GET", f"{_GL_GROUP}/wikis/home?version=main"),
+    ("GET", f"{_GL_GROUP}/releases?include_html_description=true"),
+    ("GET", f"{_GL_GROUP}/releases?order_by=released_at"),
+    ("GET", f"{_GL_GROUP}/issues?pagination=keyset"),
+    ("GET", f"{_GL_GROUP}/issues?scope=all"),
+    # routes not opened at group level
+    ("GET", f"{_GL_GROUP}/releases/v1.2.0"),
+    ("GET", f"{_GL_GROUP}/issues/7"),
+    ("GET", f"{_GL_GROUP}/milestones/3/burndown_events"),
+    ("GET", f"{_GL_GROUP}/search?scope=issues&search=x"),
+    ("GET", f"{_GL_GROUP}/audit_events"),
+    ("GET", f"{_GL_GROUP}/export/download"),
+    # no group writes, not even under write: true
+    ("POST", f"{_GL_GROUP}/labels"),
+    ("PUT", f"{_GL_GROUP}/labels/bug"),
+    ("POST", f"{_GL_GROUP}/milestones"),
+    ("PUT", f"{_GL_GROUP}/milestones/3"),
+    ("POST", f"{_GL_GROUP}/members"),
+    ("POST", f"{_GL_GROUP}/subgroups"),
+    ("POST", f"{_GL_GROUP}/boards"),
+    ("POST", f"{_GL_GROUP}/wikis"),
+    ("DELETE", f"{_GL_GROUP}/members/17"),
 ]
 
 
@@ -1026,6 +1161,33 @@ class TestScopedGitLabRules:
         result = _gitlab_eval(scope, {}, "GET", path)
         expected = registries.Allowed if allowed else registries.Violation
         assert isinstance(result, expected)
+
+    _GL_GROUP_READS = [(m, p) for m, p in GITLAB_MUST_ALLOW if p.startswith(_GL_GROUP)]
+
+    @pytest.mark.parametrize("method,path", _GL_GROUP_READS)
+    def test_group_reads_need_groups_scope(self, method, path):
+        # A project with the group's very path doesn't open the group routes.
+        scope = {"projects": ["team/sandbox", "team/backend"]}
+        result = _gitlab_eval(scope, {"write": True}, method, path)
+        assert isinstance(result, registries.Violation)
+
+    @pytest.mark.parametrize("method,path", _GL_GROUP_READS)
+    def test_group_reads_prefix_confusion(self, method, path):
+        # With team scoped, team-evil (and its subgroups) is another group.
+        scope = {"groups": ["team"]}
+        assert isinstance(_gitlab_eval(scope, {}, method, path), registries.Allowed)
+        evil = path.replace("/groups/team%2F", "/groups/team-evil%2F", 1)
+        assert isinstance(_gitlab_eval(scope, {"write": True}, method, evil),
+                          registries.Violation)
+        top = path.replace("/groups/team%2Fsandbox", "/groups/team-evil", 1)
+        assert isinstance(_gitlab_eval(scope, {"write": True}, method, top),
+                          registries.Violation)
+
+    def test_group_reads_case_variant_group_path(self):
+        # GitLab resolves group paths case-insensitively, as the scope does.
+        result = _gitlab_eval({"groups": ["team/sandbox"]}, {}, "GET",
+                              "/api/v4/groups/Team%2FSandbox/issues")
+        assert isinstance(result, registries.Allowed)
 
     @pytest.mark.parametrize("query", [
         "ref_name=main",

@@ -328,6 +328,39 @@ GL_SEARCH_TERM = r"[A-Za-z0-9 _.,:;#@!?'()&+/=*\"<>\[\]{}|~^$-]{1,100}"
 # can name work items in other projects).
 GL_SEARCH_SCOPE = r"issues|merge_requests|milestones|notes|wiki_blobs|commits|blobs|users"
 
+# The milestone list (project or group). include_ancestors (and its pre-16.7
+# spelling include_parent_milestones) adds the parent groups' milestones:
+# metadata only, accepted. The group list's include_descendants is not
+# here: it also pulls in milestones of projects shared into the group.
+GL_Q_MILESTONE_LIST = {
+    "title": GL_TEXT, "state": "active|closed|all",
+    "include_parent_milestones": GL_BOOL, "include_ancestors": GL_BOOL,
+    "iids[]": GL_IID, "search": GL_FILTER_TEXT, "search_title": GL_FILTER_TEXT,
+    "containing_date": GL_DATE_OR_TIMESTAMP,
+    "start_date": GL_DATE_OR_TIMESTAMP, "end_date": GL_DATE_OR_TIMESTAMP,
+    "sort": "due_date_asc|due_date_desc|start_date_asc|start_date_desc"
+            "|name_asc|name_desc|created_asc|created_desc"
+            "|updated_asc|updated_desc"}
+# Group label lookups: ancestor labels (GitLab's default) are metadata, as on
+# the project label routes; descendant groups and their projects stay inside
+# the scoped subtree.
+GL_Q_GROUP_LABEL_SCOPE = {"include_ancestor_groups": GL_BOOL,
+                          "include_descendant_groups": GL_BOOL,
+                          "only_group_labels": GL_BOOL}
+# subgroups and descendant_groups. GitLab keeps its parent filter whatever
+# owned/min_access_level pick as the base set. Left out: all_available (with
+# the namespaces_advanced_groups_finder flag the list goes through a search
+# backend whose parent filter wasn't verified), top_level_only (GitLab drops the parent and lists every top-level group the
+# token can see), statistics, custom_attributes, with_custom_attributes and
+# repository_storage (admin-only or an unbounded object).
+GL_Q_SUBGROUPS = {"archived": GL_BOOL, "active": GL_BOOL,
+                  "owned": GL_BOOL,
+                  "visibility": "public|internal|private",
+                  "order_by": "name|path|id|similarity", **GL_Q_SORT,
+                  "min_access_level": "10|15|20|25|30|40|50",
+                  "search": GL_FILTER_TEXT, "skip_groups[]": GL_ID,
+                  "marked_for_deletion_on": GL_DATE}
+
 _WRITE_BODY = dict(allow_body=True, max_body_bytes=65_536,
                     content_types=["application/json"])
 
@@ -655,18 +688,7 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
         # --milestone <title> on glab issue create/update resolves the title
         # to an id here (include_parent_milestones is the pre-16.7 spelling).
         # The other filters only narrow the list.
-        p.get("/milestones",
-              {"title": GL_TEXT, "state": "active|closed|all",
-               "include_parent_milestones": GL_BOOL,
-               "include_ancestors": GL_BOOL,
-               "iids[]": GL_IID, "search": GL_FILTER_TEXT,
-               "search_title": GL_FILTER_TEXT,
-               "containing_date": GL_DATE_OR_TIMESTAMP,
-               "start_date": GL_DATE_OR_TIMESTAMP, "end_date": GL_DATE_OR_TIMESTAMP,
-               "sort": "due_date_asc|due_date_desc|start_date_asc|start_date_desc"
-                       "|name_asc|name_desc|created_asc|created_desc"
-                       "|updated_asc|updated_desc"},
-              GL_Q_UPDATED, GL_Q_PAGE),
+        p.get("/milestones", GL_Q_MILESTONE_LIST, GL_Q_UPDATED, GL_Q_PAGE),
         # One project milestone (a group milestone's id is a 404 here) and
         # its issues and MRs: GitLab lists only this project's.
         p.get(f"/milestones/{GL_ID}"),
@@ -870,6 +892,46 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
             # iterations with include_ancestors, subgroups' with
             # include_descendants.
             g.get("/iterations", GL_ITERATION_QUERY),
+
+            # Issues and MRs of the group's projects and its subgroups'
+            # (GitLab hard-codes include_subgroups; projects shared into the
+            # group are not included). The MR list holds MRs whose target is
+            # in the subtree, fork MRs included (source_project_id and branch
+            # only). Same filters and entity caveats as the project lists;
+            # non_archived only narrows. The keyset cursor is project-only.
+            g.get("/issues", GL_Q_ISSUE_FILTERS, {"non_archived": GL_BOOL}, GL_Q_PAGE),
+            g.get("/issues_statistics", GL_Q_ISSUE_COUNT_FILTERS,
+                  {"non_archived": GL_BOOL}),
+            g.get("/merge_requests", GL_Q_MR_FILTERS, {"non_archived": GL_BOOL},
+                  GL_Q_PAGE),
+            # The group's own milestones (include_ancestors as on the project
+            # list); one of them, and its issues and MRs (GitLab lists only
+            # the group's direct projects').
+            g.get("/milestones", GL_Q_MILESTONE_LIST, GL_Q_UPDATED, GL_Q_PAGE),
+            g.get(f"/milestones/{GL_ID}"),
+            g.get(f"/milestones/{GL_ID}/(?:issues|merge_requests)", GL_Q_PAGE),
+            # Labels: with_counts stays out (an ancestor label's counts cover
+            # the ancestor group's projects).
+            g.get("/labels", GL_Q_GROUP_LABEL_SCOPE,
+                  {"archived": GL_BOOL, "search": GL_FILTER_TEXT}, GL_Q_PAGE),
+            g.get(f"/labels/{GL_LABEL_SEG}", GL_Q_GROUP_LABEL_SCOPE),
+            g.get("/(?:subgroups|descendant_groups)", GL_Q_SUBGROUPS, GL_Q_PAGE),
+            # Members, as on projects (members/all adds those of parent and
+            # invited groups, as users); the same parameters stay out.
+            g.get("/members", {"user_ids[]": GL_ID}, GL_Q_PAGE),
+            g.get("/members/all", {"user_ids[]": GL_ID, "state": "awaiting|active"},
+                  GL_Q_PAGE),
+            g.get(f"/members/(?:all/)?{GL_ID}"),
+            # The group's own boards and their lists.
+            g.get("/boards", GL_Q_PAGE),
+            g.get(f"/boards/{GL_ID}"),
+            g.get(f"/boards/{GL_ID}/lists", GL_Q_PAGE),
+            g.get(f"/boards/{GL_ID}/lists/{GL_ID}"),
+            # Releases of the subtree's projects (simple: the short entity).
+            g.get("/releases", {"simple": GL_BOOL}, GL_Q_SORT, GL_Q_PAGE),
+            # The group wiki, raw only, as on projects.
+            g.get("/wikis", {"with_content": GL_BOOL}),
+            g.get(f"/wikis/{GL_NONEMPTY_PATH}", {"version": r"[0-9a-f]{7,64}"}),
         ]
 
     request_headers = {"private-token"}
