@@ -610,6 +610,36 @@ class _GLScope:
                       self.get(f"{n}/resource_(?:{kinds})_events/{GL_ID}")]
         return rules
 
+    def noteable_writes(self, noteable: str, *, notes: bool = True,
+                        resolve: bool = True, award_emoji: bool = False) -> list[dict]:
+        """Comment writes on one noteable (prefix+noteable), JSON bodies
+        only (_WRITE_BODY). Only add these under flags["write"].
+
+        - always: start a discussion (POST discussions), reply to one (POST
+          discussions/{id}/notes), edit or resolve a reply (PUT
+          discussions/{id}/notes/{note_id});
+        - resolve: resolve a whole discussion (PUT discussions/{id}), where
+          GitLab has the route (issues, MRs, work items; not commits);
+        - notes: POST notes and PUT notes/{id} (commits have none: their
+          notes are the comments route);
+        - award_emoji: POST award_emoji on the noteable and on each note.
+        No DELETE. GitLab runs quick actions in every comment body; the
+        body isn't inspected (see the docs' residual risks).
+        """
+        n = noteable
+        disc = f"{n}/discussions/{GL_DISCUSSION_ID}"
+        rules = [self.write(f"{n}/discussions", "POST"),
+                 self.write(f"{disc}/notes", "POST"),
+                 self.write(f"{disc}/notes/{GL_ID}", "PUT")]
+        if resolve:
+            rules.append(self.write(disc, "PUT"))
+        if notes:
+            rules += [self.write(f"{n}/notes", "POST"),
+                      self.write(f"{n}/notes/{GL_ID}", "PUT")]
+        if award_emoji:
+            rules.append(self.write(f"{n}(?:/notes/{GL_ID})?/award_emoji", "POST"))
+        return rules
+
     def work_item_reads(self, *list_query: dict) -> list[dict]:
         """GET/HEAD rules for the scope's work items (prefix+/-/work_items),
         the experimental REST API GitLab hides from its OpenAPI spec. Every
@@ -1083,21 +1113,48 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
     request_headers = {"private-token"}
     if flags.get("write"):
         request_headers.add("content-type")
+        wi = f"/-/work_items/{GL_IID}"
         rules += [
             p.write("/issues", "POST"),
             p.write(issue, "PUT"),
-            p.write(f"{issue}/notes", "POST"),
+            # MR create. From a fork GitLab targets the upstream project
+            # unless the fork sets mr_default_target_self, and the body's
+            # target_project_id isn't checked (see the docs).
             p.write("/merge_requests", "POST"),
             p.write(mr, "PUT"),
-            # glab issue subscribe/unsubscribe and --time-estimate/--time-spent;
-            # the reset and subscribe calls carry no body.
-            p.write(f"{issue}/(?:subscribe|unsubscribe)", "POST", body=False),
-            p.write(f"{issue}/(?:time_estimate|add_spent_time)", "POST"),
-            p.write(f"{issue}/(?:reset_time_estimate|reset_spent_time)", "POST", body=False),
+            # glab issue/mr subscribe/unsubscribe, --time-estimate/
+            # --time-spent and to-dos; the reset, subscribe and to-do calls
+            # carry no body.
+            p.write(f"(?:{issue}|{mr})/(?:subscribe|unsubscribe)", "POST", body=False),
+            p.write(f"(?:{issue}|{mr})/(?:time_estimate|add_spent_time)", "POST"),
+            p.write(f"(?:{issue}|{mr})/(?:reset_time_estimate|reset_spent_time)",
+                    "POST", body=False),
+            p.write(f"(?:{issue}|{mr})/todo", "POST", body=False),
+            # Comments: notes, discussions (resolve included) and award
+            # emoji on issues and MRs, commit discussions and comments (hex
+            # SHAs only, as for the reads), and work item comments. A
+            # comment body can carry quick actions (/merge, /approve,
+            # /move, ...), which GitLab runs; the body isn't inspected
+            # (user decision, see the docs' residual risks).
+            *p.noteable_writes(issue, award_emoji=True),
+            *p.noteable_writes(mr, award_emoji=True),
+            *p.noteable_writes(commit, notes=False, resolve=False),
+            p.write(f"{commit}/comments", "POST"),
+            *p.noteable_writes(wi),
+            # MR review: draft notes, publishing one or all of them.
+            # bulk_publish's reviewer_state can set requested_changes (blocks
+            # merging) or reviewed (clears the caller's own earlier request).
+            p.write(f"{mr}/draft_notes", "POST"),
+            p.write(f"{mr}/draft_notes/{GL_ID}", "PUT"),
+            p.write(f"{mr}/draft_notes/{GL_ID}/publish", "PUT", body=False),
+            p.write(f"{mr}/draft_notes/bulk_publish", "POST"),
             # glab ci lint / ci config compile: validation only, but the
             # body carries the whole CI config, so it's gated with the writes.
             p.write("/ci/lint", "POST"),
         ]
+        if group_id is not None:
+            # Comments on the scoped groups' work items, as on projects.
+            rules += _GLScope(f"/api/v4/groups/{group_id}").noteable_writes(wi)
 
     # Numeric project IDs (/api/v4/projects/1901/...) are checked as the
     # project path they resolve to; see gitlab_resolver.py.

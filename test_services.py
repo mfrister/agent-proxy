@@ -664,6 +664,62 @@ GITLAB_MUST_ALLOW = [
     ("GET", f"{_GL_GROUP}/-/work_items/7/notes?activity_filter=only_comments"),
     ("GET", f"{_GL_GROUP}/-/work_items/7/discussions/{_GL_FULL_SHA}/notes/9"),
     ("GET", f"{_GL_GROUP}/-/work_items/7/award_emoji"),
+
+    # ── Writes (write: true) ──
+    ("POST", "/issues"),
+    ("PUT", "/issues/7"),
+    ("POST", "/merge_requests"),
+    ("PUT", "/merge_requests/7"),
+    ("POST", "/issues/7/subscribe"),
+    ("POST", "/merge_requests/7/subscribe"),
+    ("POST", "/merge_requests/7/unsubscribe"),
+    ("POST", "/merge_requests/7/time_estimate"),
+    ("POST", "/merge_requests/7/add_spent_time"),
+    ("POST", "/merge_requests/7/reset_time_estimate"),
+    ("POST", "/merge_requests/7/reset_spent_time"),
+    ("POST", "/issues/7/todo"),
+    ("POST", "/merge_requests/7/todo"),
+    # comments on issues and MRs
+    ("POST", "/issues/7/notes"),
+    ("PUT", "/issues/7/notes/9"),
+    ("POST", "/issues/7/discussions"),
+    ("POST", f"/issues/7/discussions/{_GL_FULL_SHA}/notes"),
+    ("PUT", f"/issues/7/discussions/{_GL_FULL_SHA}/notes/9"),
+    ("PUT", f"/issues/7/discussions/{_GL_FULL_SHA}"),
+    ("POST", "/merge_requests/7/notes"),
+    ("PUT", "/merge_requests/7/notes/9"),
+    ("POST", "/merge_requests/7/discussions"),
+    ("POST", f"/merge_requests/7/discussions/{_GL_FULL_SHA}/notes"),
+    ("PUT", f"/merge_requests/7/discussions/{_GL_FULL_SHA}/notes/9"),
+    ("PUT", f"/merge_requests/7/discussions/{_GL_FULL_SHA}"),
+    ("POST", "/issues/7/award_emoji"),
+    ("POST", "/issues/7/notes/9/award_emoji"),
+    ("POST", "/merge_requests/7/award_emoji"),
+    ("POST", "/merge_requests/7/notes/9/award_emoji"),
+    # commit comments and discussions (hex SHA)
+    ("POST", f"/repository/commits/{_GL_SHA}/comments"),
+    ("POST", f"/repository/commits/{_GL_FULL_SHA}/comments"),
+    ("POST", f"/repository/commits/{_GL_SHA}/discussions"),
+    ("POST", f"/repository/commits/{_GL_SHA}/discussions/{_GL_FULL_SHA}/notes"),
+    ("PUT", f"/repository/commits/{_GL_SHA}/discussions/{_GL_FULL_SHA}/notes/9"),
+    # MR draft notes
+    ("POST", "/merge_requests/7/draft_notes"),
+    ("PUT", "/merge_requests/7/draft_notes/9"),
+    ("PUT", "/merge_requests/7/draft_notes/9/publish"),
+    ("POST", "/merge_requests/7/draft_notes/bulk_publish"),
+    # work item comments, project and group
+    ("POST", "/-/work_items/7/notes"),
+    ("PUT", "/-/work_items/7/notes/9"),
+    ("POST", "/-/work_items/7/discussions"),
+    ("POST", f"/-/work_items/7/discussions/{_GL_FULL_SHA}/notes"),
+    ("PUT", f"/-/work_items/7/discussions/{_GL_FULL_SHA}/notes/9"),
+    ("PUT", f"/-/work_items/7/discussions/{_GL_FULL_SHA}"),
+    ("POST", f"{_GL_GROUP}/-/work_items/7/notes"),
+    ("PUT", f"{_GL_GROUP}/-/work_items/7/notes/9"),
+    ("POST", f"{_GL_GROUP}%2Fsub/-/work_items/7/discussions"),
+    ("POST", f"{_GL_GROUP}/-/work_items/7/discussions/{_GL_FULL_SHA}/notes"),
+    ("PUT", f"{_GL_GROUP}/-/work_items/7/discussions/{_GL_FULL_SHA}/notes/9"),
+    ("PUT", f"{_GL_GROUP}/-/work_items/7/discussions/{_GL_FULL_SHA}"),
 ]
 
 GITLAB_MUST_DENY = [
@@ -1180,6 +1236,82 @@ GITLAB_MUST_DENY = [
     ("GET", "/api/v4/groups/team/sandbox/-/work_items"),
     ("GET", "/api/v4/groups/team/-/work_items"),
     ("GET", "/api/v4/groups/other%2Fgroup/-/work_items"),
+
+    # ── Writes (write: true) ──
+    # every DELETE in the comment families
+    ("DELETE", "/merge_requests/7/notes/9"),
+    ("DELETE", f"/issues/7/discussions/{_GL_FULL_SHA}/notes/9"),
+    ("DELETE", "/issues/7/notes/9/award_emoji/123"),
+    ("DELETE", "/merge_requests/7/award_emoji/123"),
+    ("DELETE", f"/repository/commits/{_GL_SHA}/comments/9"),
+    ("DELETE", "/-/work_items/7/notes/9"),
+    ("DELETE", f"/-/work_items/7/discussions/{_GL_FULL_SHA}/notes/9"),
+    ("DELETE", f"{_GL_GROUP}/-/work_items/7/notes/9"),
+    ("DELETE", "/merge_requests/7/draft_notes/9/publish"),
+    # snippet and wiki comments, work item award emoji and to-dos: not asked for
+    ("PUT", "/snippets/9/notes/3"),
+    ("POST", "/snippets/9/discussions"),
+    ("POST", f"/snippets/9/discussions/{_GL_FULL_SHA}/notes"),
+    ("POST", "/snippets/9/award_emoji"),
+    ("POST", "/snippets/9/notes/3/award_emoji"),
+    ("POST", "/wiki_pages/9/notes"),
+    ("POST", "/-/work_items/7/award_emoji"),
+    ("POST", "/-/work_items/7/todo"),
+    # commits have no resolvable discussions and no notes route; commit
+    # comments take a hex SHA only
+    ("PUT", f"/repository/commits/{_GL_SHA}/discussions/{_GL_FULL_SHA}"),
+    ("POST", f"/repository/commits/{_GL_SHA}/notes"),
+    ("POST", "/repository/commits/main/comments"),
+    ("POST", "/repository/commits/main/discussions"),
+    ("PUT", f"/repository/commits/{_GL_SHA}/comments/9"),
+    # malformed discussion and note ids
+    ("PUT", f"/issues/7/discussions/{_GL_FULL_SHA.upper()}"),
+    ("POST", "/merge_requests/7/discussions/abc/notes"),
+    ("PUT", "/issues/7/notes/abc"),
+    ("PUT", "/merge_requests/7/draft_notes/bulk_publish"),
+    # writes with a query string
+    ("POST", "/issues/7/notes?body=hello"),
+    ("PUT", f"/merge_requests/7/discussions/{_GL_FULL_SHA}?resolved=true"),
+    # wrong methods on the allowed routes
+    ("PATCH", "/merge_requests/7/notes/9"),
+    ("PUT", "/merge_requests/7/draft_notes"),
+    ("POST", "/merge_requests/7/draft_notes/9/publish"),
+    ("PUT", "/merge_requests/7/todo"),
+    # label subscriptions
+    ("POST", "/labels/bug/subscribe"),
+    ("POST", "/labels/12/unsubscribe"),
+    # merging, rebasing, approving and anything that starts a pipeline
+    ("POST", "/merge_requests/7/merge"),
+    ("POST", "/merge_requests/7/cancel_merge_when_pipeline_succeeds"),
+    ("POST", "/merge_requests/7/cancel_auto_merge"),
+    ("POST", "/merge_requests/7/pipelines"),
+    ("PUT", "/merge_requests/7/reset_approvals"),
+    ("POST", "/merge_requests/7/approval_rules"),
+    ("POST", "/merge_requests/7/status_check_responses"),
+    ("POST", "/merge_requests/7/suggested_reviewers"),
+    # cross-project links and MR dependencies; context commits
+    ("POST", "/issues/7/links"),
+    ("DELETE", "/issues/7/links/3"),
+    ("PUT", "/issues/7/reorder"),
+    ("POST", "/issues/7/metric_images"),
+    ("POST", "/merge_requests/7/blocks"),
+    ("POST", "/merge_requests/7/context_commits"),
+    ("DELETE", "/merge_requests/7/context_commits"),
+    # repository writes
+    ("POST", f"/repository/commits/{_GL_SHA}/cherry_pick"),
+    ("POST", f"/repository/commits/{_GL_SHA}/revert"),
+    ("POST", "/repository/files/README.md"),
+    ("PUT", "/repository/files/README.md"),
+    # work item create/update and children writes, group included
+    ("PUT", "/-/work_items/7/children/12"),
+    ("POST", f"{_GL_GROUP}/-/work_items/7/children/12"),
+    # comment writes under other projects and groups, or the unencoded path
+    ("POST", "/api/v4/projects/other%2Fproject/issues/7/notes"),
+    ("POST", "/api/v4/projects/other%2Fproject/merge_requests/7/discussions"),
+    ("POST", "/api/v4/projects/team/backend/-/work_items/7/notes"),
+    ("POST", "/api/v4/groups/other%2Fgroup/-/work_items/7/notes"),
+    ("POST", "/api/v4/namespaces/team%2Fsandbox/-/work_items/7/notes"),
+    ("POST", f"{_GL_GROUP}/issues/7/notes"),
 ]
 
 
@@ -1355,7 +1487,8 @@ class TestScopedGitLabRules:
     def test_group_reads_prefix_confusion(self, method, path):
         # With team scoped, team-evil (and its subgroups) is another group.
         scope = {"groups": ["team"]}
-        assert isinstance(_gitlab_eval(scope, {}, method, path), registries.Allowed)
+        flags = {} if method in ("GET", "HEAD") else {"write": True}
+        assert isinstance(_gitlab_eval(scope, flags, method, path), registries.Allowed)
         evil = path.replace("/groups/team%2F", "/groups/team-evil%2F", 1)
         assert isinstance(_gitlab_eval(scope, {"write": True}, method, evil),
                           registries.Violation)
@@ -1780,6 +1913,55 @@ class TestScopedGitLabRules:
     def test_bodyless_issue_actions_reject_a_body(self, action):
         scope = {"projects": ["team/backend"]}
         path = f"/api/v4/projects/team%2Fbackend/issues/7/{action}"
+        result = _gitlab_eval(scope, {"write": True}, "POST", path, body_len=20,
+                              content_type="application/json")
+        assert isinstance(result, registries.Violation)
+
+    # Every write route of the table, by whether it takes a JSON body.
+    _GL_WRITES = [(m, p) for m, p in GITLAB_MUST_ALLOW if m not in ("GET", "HEAD")]
+    _GL_BODYLESS_WRITES = {
+        ("POST", "/issues/7/subscribe"),
+        ("POST", "/merge_requests/7/subscribe"),
+        ("POST", "/merge_requests/7/unsubscribe"),
+        ("POST", "/merge_requests/7/reset_time_estimate"),
+        ("POST", "/merge_requests/7/reset_spent_time"),
+        ("POST", "/issues/7/todo"),
+        ("POST", "/merge_requests/7/todo"),
+        ("PUT", "/merge_requests/7/draft_notes/9/publish"),
+    }
+
+    @pytest.mark.parametrize("method,path", _GL_WRITES)
+    def test_writes_need_the_write_flag(self, method, path):
+        body_len = 0 if (method, path) in self._GL_BODYLESS_WRITES else 20
+        result = _gitlab_eval(_GL_TABLE_SCOPE, {}, method, _gl_table_path(path),
+                              body_len=body_len, content_type="application/json")
+        assert isinstance(result, registries.Violation)
+
+    @pytest.mark.parametrize("method,path", _GL_WRITES)
+    def test_write_bodies_are_json_and_capped(self, method, path):
+        full = _gl_table_path(path)
+        if (method, path) in self._GL_BODYLESS_WRITES:
+            result = _gitlab_eval(_GL_TABLE_SCOPE, {"write": True}, method, full,
+                                  body_len=2, content_type="application/json")
+            assert isinstance(result, registries.Violation)
+            return
+        ok = _gitlab_eval(_GL_TABLE_SCOPE, {"write": True}, method, full,
+                          body_len=65_536, content_type="application/json; charset=utf-8")
+        assert isinstance(ok, registries.Allowed), ok
+        for body_len, content_type in [
+            (65_537, "application/json"),
+            (20, "application/x-www-form-urlencoded"),
+            (20, "multipart/form-data; boundary=x"),
+            (20, "text/plain"),
+            (20, None),
+        ]:
+            result = _gitlab_eval(_GL_TABLE_SCOPE, {"write": True}, method, full,
+                                  body_len=body_len, content_type=content_type)
+            assert isinstance(result, registries.Violation), (body_len, content_type)
+
+    def test_group_work_item_comments_need_groups_scope(self):
+        path = f"{_GL_GROUP}/-/work_items/7/notes"
+        scope = {"projects": ["team/backend"]}
         result = _gitlab_eval(scope, {"write": True}, "POST", path, body_len=20,
                               content_type="application/json")
         assert isinstance(result, registries.Violation)

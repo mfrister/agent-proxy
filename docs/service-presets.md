@@ -251,7 +251,8 @@ are auditable after the fact.
    GraphQL mutation payload can carry anything the agent can produce. Repo
    scoping bounds *which* repos are reachable, not what gets written into
    them, and a public repo — or a private one with external collaborators —
-   is a readable sink an attacker only has to watch.
+   is a readable sink an attacker only has to watch. On `gitlab`, a comment
+   body can also carry quick actions GitLab runs; see #9.
 6. **Free-text query values on the `gitlab` preset.** Without `write: true`,
    `glab issue list`'s `search`, `milestone`, `labels` and `not[labels]`
    filters and the milestone `title` lookup still accept short free text:
@@ -385,6 +386,48 @@ are auditable after the fact.
      and last changed them; `award_emoji` names the path of the group's
      custom-emoji page. A work item's `linked_resources` are Zoom URLs that
      often embed the meeting passcode.
+
+9. **`write: true` on the `gitlab` preset is not limited to comments.**
+   The user accepted this so the agent can comment; the proxy does not
+   inspect write bodies (residual risk #5), so nothing below is filtered.
+   **Leave `write` off when any of it matters.**
+   - **Quick actions.** GitLab runs quick actions in every comment: a
+     note, a discussion or reply, an edited note, a draft note when it is
+     published, the `bulk_publish` summary, and work item notes (and in
+     new issue and MR descriptions). Through a comment the agent can
+     **merge** an MR (`/merge`; it works when the request carries
+     `merge_request_diff_head_sha`, which `POST notes` accepts),
+     **approve** it (`/approve`, `/submit_review approve`), **rebase** it
+     (`/rebase`), **move** or **clone** an issue into another project
+     (`/move`, `/clone`), **link** items in other projects (`/relate`),
+     copy another item's labels and milestone (`/copy_metadata`), promote
+     or retype an item (`/promote_to`, `/type`), set parents and children
+     (`/set_parent`, `/add_child`), add external e-mail participants
+     (`/add_email`), and from a work item create a branch and MR
+     (`/create_merge_request`, a **repository write**), among others.
+     The routes for these actions stay denied; the quick-action path to
+     the same effects is open.
+   - **Backdating.** `created_at` on notes and discussions sets the
+     comment's creation time when the token user is an admin or the
+     project/group owner (GitLab ignores it otherwise).
+   - **Review state.** `bulk_publish`'s `reviewer_state`:
+     `requested_changes` **blocks merging** until cleared; `reviewed`
+     clears the token user's own earlier requested-changes, which can
+     unblock it. Neither is a formal approval.
+   - **Auto-merge.** Resolving a thread (`PUT discussions/{id}`) on an MR
+     that someone already set to auto-merge can make it merge, once the
+     last open thread is resolved and the other checks pass.
+   - **MR create.** `POST merge_requests` (`glab mr create`) from a fork
+     targets the **upstream** project by default, unless the fork has
+     "default MR target: this project" (`mr_default_target_self`) set; the
+     response then describes an MR in that project. The body's
+     `target_project_id` is not inspected either, so it can name any
+     project in the fork network the token may create MRs in. Creating an
+     MR starts an **MR pipeline** if the target's CI config has MR
+     pipeline rules.
+   - **Undeclared parameters.** Body parameters are not filtered at all.
+     GitLab also reads some it doesn't declare, such as `commit_id` on an
+     MR diff thread and `summary` on `add_spent_time`; all of them pass.
 
 Out of scope entirely (unchanged trust model): prompt injection via *response*
 content, and compromise of a registry itself.
@@ -564,7 +607,7 @@ looked up by that literal name).
 | `POST repository/changelog` | Commits the changelog to the repository. |
 | `POST statuses/{sha}` | Creating a commit status can create a pipeline. |
 | Repository writes: commits, branches, tags, files, cherry-pick, revert; protected branch/tag changes | No repository writes, not even under `write: true`. |
-| Commit comment and discussion writes | Not allowed yet (planned under `write: true`). |
+| Commit comment and discussion writes without `write: true` | See "Writes" below; with a non-hex `{sha}` they stay denied even then. |
 
 #### Issues and merge requests
 
@@ -827,9 +870,53 @@ projects' paths in system notes (residual risk #7).
 
 #### Writes (`write: true`)
 
-Issue and MR create/update (POST/PUT), issue comments (POST), issue
-subscribe/unsubscribe and time tracking, and `glab ci lint`
-(`POST ci/lint`).
+Only with `write: true`. A write takes no query string; a body must be
+`application/json` and at most 64 KiB (form-encoded and multipart bodies
+are denied), and the routes marked "no body" take none. The body itself
+is not inspected (residual risk #5): GitLab reads every parameter in it,
+undeclared ones included, and **runs quick actions in every comment**, so
+`write: true` reaches further than comments (residual risk #9). Ids as for
+the reads: numeric iids and note ids, 40-hex discussion ids, hex commit
+SHAs.
+
+| Route | Method | Notes |
+|---|---|---|
+| `issues`, `merge_requests` | POST | Create. MR create from a fork targets the **upstream** project by default (residual risk #9). |
+| `issues/{iid}`, `merge_requests/{iid}` | PUT | Update. |
+| `issues/{iid}`, `merge_requests/{iid}`: `subscribe`, `unsubscribe` | POST, no body | GitLab requires update permission to subscribe to an MR. |
+| `issues/{iid}`, `merge_requests/{iid}`: `time_estimate`, `add_spent_time` | POST | |
+| `issues/{iid}`, `merge_requests/{iid}`: `reset_time_estimate`, `reset_spent_time` | POST, no body | |
+| `issues/{iid}/todo`, `merge_requests/{iid}/todo` | POST, no body | The token user's to-do; the response embeds the full issue or MR, as on the GET. |
+| `issues/{iid}`, `merge_requests/{iid}`, `-/work_items/{iid}`: `notes` | POST | Comment. |
+| the same: `notes/{id}` | PUT | Edit a comment. |
+| the same: `discussions` | POST | Start a thread (on MRs, optionally a diff thread with a `position`). |
+| the same: `discussions/{id}/notes` | POST | Reply. |
+| the same: `discussions/{id}/notes/{note_id}` | PUT | Edit a reply, or resolve/unresolve it. |
+| the same: `discussions/{id}` | PUT | Resolve or unresolve the thread. On an MR, resolving the last open thread can fire an auto-merge someone already enabled (residual risk #9). |
+| `issues/{iid}`, `merge_requests/{iid}`: `award_emoji`, `notes/{id}/award_emoji` | POST | |
+| `repository/commits/{sha}/comments` | POST | Commit comment (`note`, `path`, `line`, `line_type`). |
+| `repository/commits/{sha}/discussions` (+`/{id}/notes`) | POST | Commit threads and replies. |
+| `repository/commits/{sha}/discussions/{id}/notes/{note_id}` | PUT | Edit a reply. |
+| `merge_requests/{iid}/draft_notes` | POST | Pending review comment. |
+| `merge_requests/{iid}/draft_notes/{id}` | PUT | |
+| `merge_requests/{iid}/draft_notes/{id}/publish` | PUT, no body | Publishes one draft. |
+| `merge_requests/{iid}/draft_notes/bulk_publish` | POST | Publishes the review; its `reviewer_state` sets the review state (residual risk #9). |
+| groups: `-/work_items/{iid}` comment routes | as for projects | Only with `scope.groups`. Like every work item route but the list, they need the `work_item_rest_api` feature flag. |
+| `ci/lint` | POST | `glab ci lint`; see "CI lint can reach beyond the `gitlab` scope" below. |
+
+| Denied, even with `write: true` | Why |
+|---|---|
+| Every DELETE (issues, MRs, notes, discussion notes, draft notes, award emoji, work items) | No DELETE anywhere. |
+| Snippet and wiki page comments, award emoji on snippets and work items, work item to-dos | Not asked for. |
+| `PUT repository/commits/{sha}/discussions/{id}`; a non-hex `{sha}` | GitLab has no resolvable commit threads; SHAs are hex as for the reads. |
+| Label `subscribe`/`unsubscribe` | No label edits (user decision). |
+| MR `merge`, `rebase`, `approve`, `unapprove`, `approvals`, `reset_approvals`, `approval_rules`, `merge_ref`, `cancel_merge_when_pipeline_succeeds`, `cancel_auto_merge`, `POST pipelines`, `status_check_responses` | Merging and rebasing run CI and write the repository; no approvals (user decision). The quick-action path to the same effects is residual risk #9. |
+| `POST issues/{iid}/move`, `clone`, `links`; `PUT issues/{iid}/reorder` | Move, copy or link the issue to another project. |
+| `POST merge_requests/{iid}/blocks`, `context_commits` | MR dependencies can name other projects' MRs; no context-commit edits. |
+| Work item create (POST), update (PATCH/PUT), children writes | See "Work items" above. |
+| Repository writes: `POST repository/commits`, `cherry_pick`, `revert`, files, branches, tags | No repository writes. |
+| Pipeline create/retry/cancel, job play/retry, `POST statuses/{sha}` | Nothing that runs CI. |
+| Label, milestone, wiki, snippet, release, member, board and group writes | No edits there (user decision). |
 
 ### Known client-side friction
 
@@ -886,7 +973,17 @@ subscribe/unsubscribe and time tracking, and `glab ci lint`
   notes, discussions, award emoji, related branches and linked resources)
   answers 404 until an admin enables the `work_item_rest_api` feature flag
   (off by default; it can be enabled per user). The proxy allows them
-  either way.
+  either way; the same goes for the work item comment writes under
+  `write: true`.
+- **Comments run quick actions.** Under `write: true`, a line starting
+  with `/` in an issue, MR, commit or work item comment (`glab issue
+  note`, `glab mr note`, a review) is a GitLab quick action, and GitLab
+  runs it: `/merge`, `/approve`, `/rebase`, `/move`, `/clone`, `/relate`,
+  `/create_merge_request` and the rest work even though the proxy denies
+  the matching API routes (residual risk #9). The proxy doesn't look at
+  comment bodies; leave `write` off when that matters.
+- **`glab mr subscribe` needs more than read access.** GitLab requires
+  permission to update the MR, so a Reporter gets 403 or 404 there.
 - If a preset pattern turns out too tight for a legitimate workflow, the
   violation shows up in the TUI; temp-allowing the host is the immediate
   escape hatch, and a custom `hosts:` entry (added alongside the preset's
