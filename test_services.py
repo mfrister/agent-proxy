@@ -419,6 +419,70 @@ GITLAB_MUST_ALLOW = [
     ("GET", "/protected_branches/release%2F*"),
     ("GET", "/protected_tags?per_page=20"),
     ("GET", "/protected_tags/v*"),
+
+    # ── Issues and merge requests ──
+    ("GET", "/issues?iids%5B%5D=7&iids%5B%5D=9&not%5Biids%5D%5B%5D=8"),
+    ("GET", "/issues?milestone_id=Upcoming&not%5Bmilestone%5D=Release+1.0"),
+    ("GET", "/issues?not%5Bmilestone_id%5D=None&health_status=at_risk&weight=3"
+            "&not%5Bweight%5D=5"),
+    ("GET", "/issues?epic_id=12&iteration_title=Sprint+4&due_date=overdue"),
+    ("GET", "/issues?epic_id=None&not%5Biteration_id%5D=42"
+            "&not%5Biteration_title%5D=Sprint+3&weight=Any"),
+    ("GET", "/issues?my_reaction_emoji=thumbsup&with_labels_details=true"),
+    ("GET", "/issues?my_reaction_emoji=%2B1"),
+    ("GET", "/issues?due_date=next_month_and_previous_two_weeks&order_by=created_at"
+            "&pagination=keyset&per_page=20&sort=desc"),
+    ("GET", "/issues?cursor=eyJpZCI6IjEyMyIsIl9rZCI6Im4ifQ%3D%3D&order_by=created_at"
+            "&pagination=keyset&per_page=20&sort=desc"),
+    ("GET", "/issues_statistics"),
+    ("GET", "/issues_statistics?assignee_id=17&labels=bug&milestone_id=Started"
+            "&search=login&in=title"),
+    ("GET", "/issues/7/notes?activity_filter=only_comments&order_by=updated_at&per_page=20"),
+    ("GET", "/issues/7/notes/9"),
+    ("GET", "/issues/7/discussions?page=2&per_page=20"),
+    ("GET", f"/issues/7/discussions/{_GL_FULL_SHA}"),
+    ("GET", f"/issues/7/discussions/{_GL_FULL_SHA}/notes"),
+    ("GET", f"/issues/7/discussions/{_GL_FULL_SHA}/notes/9"),
+    ("GET", "/issues/7/award_emoji?per_page=20"),
+    ("GET", "/issues/7/award_emoji/123"),
+    ("GET", "/issues/7/notes/9/award_emoji"),
+    ("HEAD", "/issues/7/notes/9/award_emoji/123"),
+    ("GET", "/issues/7/resource_label_events?page=1&per_page=50"),
+    ("GET", "/issues/7/resource_state_events/123"),
+    ("GET", "/issues/7/resource_milestone_events"),
+    ("GET", "/issues/7/resource_iteration_events/123"),
+    ("GET", "/issues/7/resource_weight_events?per_page=20"),
+    ("GET", "/issues/7/participants?per_page=50"),
+    ("GET", "/issues/7/time_stats"),
+    ("GET", "/issues/7/closed_by?page=1"),
+    ("GET", "/merge_requests?draft=true&in=title&iids%5B%5D=7&view=simple"),
+    ("GET", "/merge_requests?merged_after=2026-10-01T00%3A00%3A00Z"
+            "&merged_before=2026-11-01T00%3A00%3A00Z&updated_after=2026-10-01T00%3A00%3A00Z"
+            "&updated_before=2026-11-01T00%3A00%3A00Z"),
+    ("GET", "/merge_requests?source_project_id=123&with_labels_details=true"),
+    ("GET", "/merge_requests?not%5Bauthor_id%5D=17&not%5Bassignee_id%5D=17"
+            "&not%5Breviewer_id%5D=17&not%5Bmilestone%5D=Release+1.0"),
+    ("GET", "/merge_requests/7/notes?activity_filter=only_activity&sort=asc"),
+    ("GET", "/merge_requests/7/notes/9"),
+    ("GET", "/merge_requests/7/discussions?page=1&per_page=30&sort=asc"),
+    ("GET", f"/merge_requests/7/discussions/{_GL_FULL_SHA}"),
+    ("GET", f"/merge_requests/7/discussions/{_GL_FULL_SHA}/notes"),
+    ("GET", f"/merge_requests/7/discussions/{_GL_FULL_SHA}/notes/9"),
+    ("GET", "/merge_requests/7/award_emoji"),
+    ("GET", "/merge_requests/7/award_emoji/123"),
+    ("GET", "/merge_requests/7/notes/9/award_emoji?per_page=20"),
+    ("GET", "/merge_requests/7/notes/9/award_emoji/123"),
+    ("GET", "/merge_requests/7/resource_label_events"),
+    ("GET", "/merge_requests/7/resource_milestone_events/123"),
+    ("GET", "/merge_requests/7/resource_state_events?per_page=100"),
+    ("GET", "/merge_requests/7/participants?page=2"),
+    ("GET", "/merge_requests/7/reviewers"),
+    ("GET", "/merge_requests/7/time_stats"),
+    ("GET", "/merge_requests/7/approvals"),
+    ("GET", "/merge_requests/7/draft_notes"),
+    ("GET", "/merge_requests/7/draft_notes/9"),
+    ("GET", "/merge_requests/7/context_commits?per_page=20"),
+    ("GET", "/merge_requests/7/changes?unidiff=true"),
 ]
 
 GITLAB_MUST_DENY = [
@@ -485,6 +549,91 @@ GITLAB_MUST_DENY = [
     # out of scope
     ("GET", "/api/v4/projects/other%2Fproject/repository/archive.zip"),
     ("GET", f"/api/v4/projects/other%2Fproject/repository/blobs/{_GL_SHA}/raw"),
+
+    # ── Issues and merge requests ──
+    # issues and MRs from any project the token can read
+    ("GET", "/issues/7/links"),
+    ("GET", "/issues/7/links/3"),
+    ("GET", "/issues/7/related_merge_requests"),
+    ("GET", "/merge_requests/7/closes_issues"),
+    ("GET", "/merge_requests/7/related_issues"),
+    ("GET", "/merge_requests/7/blocks"),
+    ("GET", "/merge_requests/7/blocks/3"),
+    ("GET", "/merge_requests/7/blockees"),
+    # admin-only; the author's IP address and user agent
+    ("GET", "/issues/7/user_agent_detail"),
+    # not needed (incident screenshots and external links)
+    ("GET", "/issues/7/metric_images"),
+    # the token user's to-do state, not issue data
+    ("GET", "/issues/7/current_user_todos"),
+    # move/clone the issue into another project
+    ("POST", "/issues/7/move"),
+    ("POST", "/issues/7/clone"),
+    # writes the merge ref; external status check URLs; merge, rebase, approval
+    ("GET", "/merge_requests/7/merge_ref"),
+    ("GET", "/merge_requests/7/status_checks"),
+    ("GET", "/external_status_checks"),
+    ("PUT", "/merge_requests/7/merge"),
+    ("PUT", "/merge_requests/7/rebase"),
+    ("POST", "/merge_requests/7/approve"),
+    ("POST", "/merge_requests/7/unapprove"),
+    ("POST", "/merge_requests/7/approvals"),
+    ("PUT", "/merge_requests/7/approvals"),
+    # no DELETE anywhere
+    ("DELETE", "/issues/7"),
+    ("DELETE", "/merge_requests/7"),
+    ("DELETE", "/issues/7/notes/9"),
+    ("DELETE", f"/merge_requests/7/discussions/{_GL_FULL_SHA}/notes/9"),
+    ("DELETE", "/issues/7/award_emoji/123"),
+    ("DELETE", "/merge_requests/7/notes/9/award_emoji/123"),
+    ("DELETE", "/merge_requests/7/draft_notes/9"),
+    # left-out and undeclared parameters
+    ("GET", "/merge_requests/7/changes?access_raw_diffs=true"),
+    ("GET", "/merge_requests?with_merge_status_recheck=true"),
+    ("GET", "/merge_requests?not%5Bsource_branch%5D=main"),
+    ("GET", "/merge_requests?not%5Btarget_branch%5D=main"),
+    ("GET", "/issues?non_archived=true"),
+    ("GET", "/issues?scope=all"),
+    ("GET", "/issues_statistics?state=opened"),
+    ("GET", "/issues_statistics?page=2"),
+    ("GET", "/merge_requests/7/draft_notes?page=2"),
+    ("GET", "/merge_requests/7/approvals?x=1"),
+    # events that exist for issues only
+    ("GET", "/merge_requests/7/resource_iteration_events"),
+    ("GET", "/merge_requests/7/resource_weight_events"),
+    ("GET", "/issues/7/resource_other_events"),
+    # case and encoding variants of the new enums and ids
+    ("GET", "/issues?health_status=On_track"),
+    ("GET", "/issues?health_status=AT_RISK"),
+    ("GET", "/issues?due_date=Today"),
+    ("GET", "/issues?milestone_id=any"),
+    ("GET", "/issues?pagination=KEYSET"),
+    ("GET", "/issues?pagination=none"),
+    ("GET", "/issues?epic_id=none"),
+    ("GET", "/issues?weight=12345"),
+    ("GET", "/issues?my_reaction_emoji=Thumbsup"),
+    ("GET", "/issues?iids%5B%5D=1%2C2"),
+    ("GET", "/issues?iids=1"),
+    ("GET", "/issues?cursor=" + "a" * 1025),
+    ("GET", "/issues?cursor=eyJ%2Fa"),
+    ("GET", "/issues?iteration_title=" + "a" * 101),
+    ("GET", "/issues/7/notes?activity_filter=ALL_NOTES"),
+    ("GET", "/merge_requests?view=Simple"),
+    ("GET", "/merge_requests?draft=yes"),
+    ("GET", "/merge_requests?in=notes"),
+    ("GET", "/merge_requests?source_project_id=abc"),
+    ("GET", "/merge_requests?not%5Breviewer_id%5D=Any"),
+    ("GET", "/merge_requests/7/changes?unidiff=TRUE"),
+    ("GET", "/issues/7/discussions/abc"),
+    ("GET", f"/issues/7/discussions/{_GL_FULL_SHA.upper()}/notes"),
+    ("GET", "/issues/7/notes/abc"),
+    ("GET", "/issues/abc/notes"),
+    ("GET", "/issues/7/award_emoji/thumbsup"),
+    ("GET", "/merge_requests/7/resource_label_events/abc"),
+    # out of scope
+    ("GET", "/api/v4/projects/other%2Fproject/issues/7/notes"),
+    ("GET", "/api/v4/projects/other%2Fproject/merge_requests/7/approvals"),
+    ("GET", "/api/v4/projects/other%2Fproject/issues_statistics"),
 ]
 
 
@@ -735,7 +884,7 @@ class TestScopedGitLabRules:
 
     @pytest.mark.parametrize("param", [
         "scope=all",                                # not a glab issue list flag
-        "iids%5B%5D=1",
+        "iids%5B%5D=a",
         "order_by=id%3B",
         "sort=random",
         "in=title%2Cnotes",

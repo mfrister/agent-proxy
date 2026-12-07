@@ -268,11 +268,50 @@ are auditable after the fact.
    same way: `page_token` on branches and tags is ref-shaped (up to 250
    characters), and on the tree a 40-character hex object id. Changelog
    `trailer` (up to 64 characters) and `config_file` (a path) are short
-   strings of the same kind. The other read-only
+   strings of the same kind. The issue list and `issues_statistics` take
+   `iteration_title` and `not[iteration_title]` (100 characters each),
+   `not[milestone]` (255), `my_reaction_emoji` (an emoji name of up to 64
+   lowercase letters, digits and `_+-`), and on the list the keyset
+   `cursor`, an opaque urlsafe base64 value of up to 1024 characters; the
+   MR list adds `not[milestone]` (100). The other read-only
    rules only accept ref-, path- and id-shaped values. These values reach the
    GitLab instance's request logs, so a read-only scope is not a zero-write
    channel to whoever can read those logs. Every such request is logged with
    its full query.
+
+7. **Out-of-scope data in `gitlab` issue and MR responses.** GitLab
+   builds these entities for the token user, not for the proxy's scope,
+   and the proxy can't strip a field from a response. So on the allowed
+   issue and MR routes:
+   - An issue (list, single issue) embeds its **epic** (id, iid, title, URL,
+     group id) whenever the token user can read it. GitLab only requires
+     the epic to be in the same organization, so its group may be outside
+     the scope.
+   - A Service Desk issue's `service_desk_reply_to` is the external
+     author's **e-mail address**, in clear if the token user may read
+     external e-mails in the project (obfuscated otherwise).
+   - A single MR (and `changes`) embeds its **head pipeline**; for an MR
+     from a fork, that can be a pipeline of the fork project: its id,
+     `ref`, `sha`, `web_url` with the fork's path, and user. The MR list
+     names a fork only by `source_project_id` and the head SHA.
+   - Rendered HTML resolves references for the token user: `render_html`
+     on a single MR (`title_html`, `description_html`) turns a reference
+     such as `other/project#5+` into that issue's **title**. With `write:
+     true` the agent can put such a reference into an MR description and
+     read the title of any issue or MR the token can read. The label
+     `description_html` (`with_labels_details`) and the context commits'
+     `title_html`/`description_html` are rendered the same way, but their
+     source text can't be written through this preset.
+   - System notes (and comments) in notes and discussions can name
+     another project's path and an issue/MR iid or commit SHA ("mentioned
+     in other/project#5", "moved to ..."), never its title; resource
+     state events carry the id or SHA of a closing MR or commit, which may
+     be elsewhere. GitLab hides such notes only when the token user can't
+     read the referenced object.
+   - Approval rules (`approval_state`, `approvals`) can name groups
+     outside the scope, with their names and descriptions.
+
+   Scoping the token itself (see below) is what bounds all of these.
 
 Out of scope entirely (unchanged trust model): prompt injection via *response*
 content, and compromise of a registry itself.
@@ -456,14 +495,63 @@ looked up by that literal name).
 
 #### Issues and merge requests
 
-- Merge requests: the list, with `glab mr list`'s filter parameters (and
-  the branch lookup `glab mr view` and friends do without an MR number);
-  one MR with `mr view`'s flags; its approval state, discussions,
-  pipelines, diff as plain text (`raw_diffs`) or per-file JSON (`diffs`),
-  commits, and diff versions (`glab mr diff`, `mr note --file`).
-- Issues: the list, with `glab issue list`'s filter parameters; one issue
-  and its comments (`notes`).
-- Planning: milestone lookup by title, iterations
+`issues/{iid}` and `merge_requests/{iid}` take a numeric iid, discussion
+ids are 40 lowercase hex characters, and note, award and event ids are
+numeric. "Comment family" below means, under the issue or MR: `notes`
+(`sort`, `order_by`, `activity_filter`, `page`, `per_page`) and
+`notes/{id}`; `discussions` (`page`, `per_page`) and `discussions/{id}`
+(+`/notes`, `/notes/{note_id}`); `award_emoji` (+`/{id}`) and
+`notes/{id}/award_emoji` (+`/{id}`), with `page`, `per_page` on the lists;
+and the listed `resource_{kind}_events` (+`/{id}`), with `page`, `per_page`
+on the lists.
+
+| Route | Query parameters | Notes |
+|---|---|---|
+| `issues` | `state`, `order_by`, `sort`, `issue_type`, `due_date`, `with_labels_details`, the filters below, `page`, `per_page`, `pagination=keyset`, `cursor` | `glab issue list`. |
+| `issues_statistics` | the filters: `search`, `in`, `labels`, `milestone`, `milestone_id`, `iids[]`, `confidential`, `my_reaction_emoji`, `iteration_id`, `iteration_title`, `assignee_id`, `author_id`, `weight`, `epic_id`, `health_status`, `created_after/before`, `updated_after/before`, and `not[labels]`, `not[milestone]`, `not[milestone_id]`, `not[iids][]`, `not[iteration_id]`, `not[iteration_title]`, `not[assignee_id]`, `not[author_id]`, `not[weight]` | Counts only. The filters only narrow within the project; an epic or iteration id may name an object elsewhere. |
+| `issues/{iid}` | — | |
+| `issues/{iid}` comment family | as above | Events: `label`, `state`, `milestone`, `iteration`, `weight`. |
+| `issues/{iid}/participants` | `page`, `per_page` | |
+| `issues/{iid}/time_stats` | — | |
+| `issues/{iid}/closed_by` | `page`, `per_page` | MRs that close the issue; GitLab keeps only those targeting this project. |
+| `merge_requests` | `state`, `order_by`, `sort`, `source_branch`, `target_branch`, `source_project_id`, `search`, `in`, `milestone`, `environment`, `labels`, `with_labels_details`, `wip`, `draft`, `scope=assigned_to_me`, `iids[]`, `view=simple`, `author_id`, `assignee_id`, `reviewer_id`, `created_*`, `updated_*`, `merged_*`, `deployed_*` (`_after`/`_before`), `not[labels]`, `not[milestone]`, `not[author_id]`, `not[assignee_id]`, `not[reviewer_id]`, `page`, `per_page` | `glab mr list`, and the branch lookup `glab mr view` and friends do without an MR number. MRs targeting this project; `source_project_id` only narrows. |
+| `merge_requests/{iid}` | `include_diverged_commits_count`, `render_html`, `include_rebase_in_progress` | `glab mr view`. |
+| `merge_requests/{iid}` comment family | as above, plus `sort` on `discussions` (`glab mr view --comments`) | Events: `label`, `milestone`, `state`. |
+| `merge_requests/{iid}/approval_state`, `approvals` | — | Approval rules may name groups outside the scope, with their metadata. |
+| `merge_requests/{iid}/participants`, `reviewers` | `page`, `per_page` | |
+| `merge_requests/{iid}/time_stats` | — | |
+| `merge_requests/{iid}/draft_notes` (+`/{id}`) | — | The token user's own unpublished review comments. |
+| `merge_requests/{iid}/pipelines` | `page`, `per_page` | |
+| `merge_requests/{iid}/raw_diffs`, `diffs` | `unidiff`, `page`, `per_page` on `diffs` | `glab mr diff`. |
+| `merge_requests/{iid}/changes` | `unidiff` | Deprecated; the MR with its diffs. |
+| `merge_requests/{iid}/commits`, `context_commits` | `page`, `per_page` | |
+| `merge_requests/{iid}/versions` (+`/{id}`) | `page`, `per_page` on the list, `unidiff` on one version | `glab mr diff`, `mr note --file`. |
+
+Out-of-scope data these routes can still return (see residual risk #7):
+an issue's epic, a Service Desk issue's external e-mail address, a fork
+MR's head pipeline, titles resolved by `render_html` and other rendered
+HTML, and other projects' paths and iids in system notes.
+
+| Denied | Why |
+|---|---|
+| `issues/{iid}/links` (+`/{id}`), `issues/{iid}/related_merge_requests` | Linked issues and related MRs can be in any project the token can read; GitLab returns them with titles and descriptions. |
+| `merge_requests/{iid}/closes_issues`, `related_issues`, `blocks` (+`/{id}`), `blockees` | The same: issues and MRs from any project. |
+| `issues/{iid}/user_agent_detail` | Admin-only; the author's IP address and user agent. |
+| `issues/{iid}/metric_images` | Not needed (incident screenshots and external links). |
+| `POST issues/{iid}/move`, `clone` | Move or copy the issue into another project. |
+| `merge_requests/{iid}/merge_ref` | Despite being a GET, it recomputes mergeability and writes the merge ref. |
+| `with_merge_status_recheck` on the MR list | Makes GitLab recompute mergeability, which writes merge refs. |
+| `merge_requests/{iid}/status_checks` | External status checks are outbound integrations; their URLs can carry credentials. |
+| `merge_requests/{iid}/merge`, `rebase`, `approve`, `unapprove`, `POST`/`PUT approvals` | Merging and rebasing run CI and write the repository; no approvals (user decision). |
+| `access_raw_diffs` on `merge_requests/{iid}/changes` | Undeclared, but GitLab reads it: it bypasses the diff size limits. |
+| `not[source_branch]`, `not[target_branch]` on the MR list; `non_archived` on the issue list | Not declared by GitLab on these routes. |
+| `scope=all` on the issue list | Not needed: the list is already limited to the project. |
+| Resource iteration and weight events on MRs | GitLab has them for issues only. |
+| DELETE of issues, MRs, notes, award emoji, draft notes | No DELETE anywhere. |
+
+Planning:
+
+- Milestone lookup by title, iterations
   (`include_ancestors` adds the parent groups' iterations, as with
   milestones), and the label list (`glab label list` and the label picker
   of `glab issue create`; GitLab's `include_ancestor_groups` defaults to

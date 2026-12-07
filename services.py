@@ -206,7 +206,9 @@ GL_BUILD_STATE = (r"created|waiting_for_resource|preparing|pending|running|succe
 GL_USERNAME = r"[A-Za-z0-9_.-]{1,64}"
 GL_ISSUE_ORDER = (r"created_at|updated_at|priority|due_date|relative_position|"
                   r"label_priority|milestone_due|popularity|weight|title")
-GL_ISSUE_IN = r"title|description|title,description|description,title"
+# search scope of the issue and MR lists
+GL_SEARCH_IN = r"title|description|title,description|description,title"
+GL_MILESTONE_WILDCARD = "Any|None|Upcoming|Started"
 GL_ISSUE_TYPE = r"issue|incident|test_case|task"
 # Branch/tag list search: a name fragment with GitLab's optional ^/$ anchors
 # (it is not a regex). Branch/tag names only, so no spaces.
@@ -226,36 +228,66 @@ GL_Q_UNIDIFF = {"unidiff": GL_BOOL}
 GL_Q_CREATED = {"created_after": GL_TIMESTAMP, "created_before": GL_TIMESTAMP}
 GL_Q_UPDATED = {"updated_after": GL_TIMESTAMP, "updated_before": GL_TIMESTAMP}
 GL_PIPELINE_SCOPE = "running|pending|finished|branches|tags"
-# Note lists: oldest/newest first, by creation or last edit.
-GL_Q_NOTE_ORDER = {**GL_Q_SORT, "order_by": "created_at|updated_at"}
-# glab issue list always sends in/order_by/sort; the rest are its filter
-# flags (--search, --label, --assignee, --created-after, ...). Paging is
-# not included.
-GL_Q_ISSUE_FILTERS = {"state": GL_STATE,
-                      "in": GL_ISSUE_IN, "order_by": GL_ISSUE_ORDER,
-                      **GL_Q_SORT, "search": GL_TEXT,
-                      "labels": GL_LABELS, "not[labels]": GL_LABELS,
-                      "milestone": GL_TEXT, "confidential": GL_BOOL,
-                      "issue_type": GL_ISSUE_TYPE, "iteration_id": GL_ID,
-                      "assignee_id": rf"{GL_ID}|None|Any",
-                      "not[assignee_id]": GL_ID,
-                      "author_id": GL_ID, "not[author_id]": GL_ID,
-                      **GL_Q_CREATED, **GL_Q_UPDATED}
+# Note lists: oldest/newest first, by creation or last edit; activity_filter
+# keeps only comments or only system notes.
+GL_Q_NOTE_LIST = {**GL_Q_SORT, "order_by": "created_at|updated_at",
+                  "activity_filter": "all_notes|only_comments|only_activity"}
+# An emoji name (thumbsup, +1, ...), or GitLab's None/Any wildcards.
+GL_EMOJI = r"[a-z0-9_+-]{1,64}|None|Any"
+# The issue list's keyset cursor: urlsafe base64 of a small JSON object
+# (GitLab caps it at 1024 characters). Opaque, so residual risk #6.
+GL_Q_ISSUE_KEYSET = {"pagination": "keyset", "cursor": r"[A-Za-z0-9_-]{1,1024}={0,2}"}
+# Issue filters GitLab takes on both the list and issues_statistics. Each one
+# only narrows within the project: an epic or iteration id may name an object
+# elsewhere, but GitLab still filters this project's issues by it.
+GL_Q_ISSUE_COUNT_FILTERS = {
+    "in": GL_SEARCH_IN, "search": GL_TEXT,
+    "labels": GL_LABELS, "not[labels]": GL_LABELS,
+    "milestone": GL_TEXT, "not[milestone]": GL_TEXT,
+    "milestone_id": GL_MILESTONE_WILDCARD, "not[milestone_id]": GL_MILESTONE_WILDCARD,
+    "iids[]": GL_IID, "not[iids][]": GL_IID,
+    "confidential": GL_BOOL, "my_reaction_emoji": GL_EMOJI,
+    "iteration_id": GL_ID, "not[iteration_id]": GL_ID,
+    "iteration_title": GL_FILTER_TEXT, "not[iteration_title]": GL_FILTER_TEXT,
+    "assignee_id": rf"{GL_ID}|None|Any", "not[assignee_id]": GL_ID,
+    "author_id": GL_ID, "not[author_id]": GL_ID,
+    "weight": r"\d{1,4}|None|Any", "not[weight]": r"\d{1,4}",
+    "epic_id": rf"{GL_ID}|None|Any",
+    # GitLab lowercases the value; the proxy takes only the lowercase form.
+    "health_status": "on_track|needs_attention|at_risk|none|any",
+    **GL_Q_CREATED, **GL_Q_UPDATED}
+# glab issue list always sends in/order_by/sort; its filter flags are among
+# the count filters above. Paging (offset or keyset) is not included.
+GL_Q_ISSUE_FILTERS = {"state": GL_STATE, "order_by": GL_ISSUE_ORDER, **GL_Q_SORT,
+                      "issue_type": GL_ISSUE_TYPE,
+                      "due_date": "0|any|today|tomorrow|overdue|week|month"
+                                  "|next_month_and_previous_two_weeks",
+                      "with_labels_details": GL_BOOL,
+                      **GL_Q_ISSUE_COUNT_FILTERS}
 # glab mr view/note/... without an IID resolve the checked-out (or named)
-# branch's MR via source_branch; the rest are glab mr list's filter flags.
+# branch's MR via source_branch; glab mr list's filter flags follow.
 # --author/--assignee/--reviewer by username need the denied /users lookup,
-# so only @me (via /user) and @any get here. Paging is not included.
+# so only @me (via /user) and @any get here. source_project_id only narrows
+# (GitLab lists MRs targeting this project either way); not[source_branch]
+# and not[target_branch] aren't declared by GitLab, and
+# with_merge_status_recheck makes GitLab recompute mergeability (which
+# writes the merge ref), so all three stay out. Paging is not included.
 GL_Q_MR_FILTERS = {"state": GL_STATE,
                    "source_branch": GL_REF, "target_branch": GL_REF,
+                   "source_project_id": GL_ID,
                    "order_by": GL_MR_ORDER, **GL_Q_SORT,
-                   "search": GL_FILTER_TEXT, "milestone": GL_FILTER_TEXT,
+                   "search": GL_FILTER_TEXT, "in": GL_SEARCH_IN,
+                   "milestone": GL_FILTER_TEXT, "not[milestone]": GL_FILTER_TEXT,
                    "environment": GL_FILTER_TEXT,
                    "labels": GL_FILTER_LABELS, "not[labels]": GL_FILTER_LABELS,
-                   "wip": "yes|no", "scope": "assigned_to_me",
-                   "author_id": GL_ID,
-                   "assignee_id": rf"{GL_ID}|Any",
-                   "reviewer_id": rf"{GL_ID}|Any",
-                   **GL_Q_CREATED,
+                   "with_labels_details": GL_BOOL,
+                   "wip": "yes|no", "draft": GL_BOOL, "scope": "assigned_to_me",
+                   "iids[]": GL_IID, "view": "simple",
+                   "author_id": GL_ID, "not[author_id]": GL_ID,
+                   "assignee_id": rf"{GL_ID}|Any", "not[assignee_id]": GL_ID,
+                   "reviewer_id": rf"{GL_ID}|Any", "not[reviewer_id]": GL_ID,
+                   **GL_Q_CREATED, **GL_Q_UPDATED,
+                   "merged_after": GL_TIMESTAMP, "merged_before": GL_TIMESTAMP,
                    "deployed_after": GL_TIMESTAMP,
                    "deployed_before": GL_TIMESTAMP}
 # glab iteration list (and its board/planning lookups): iteration metadata
@@ -372,6 +404,42 @@ class _GLScope:
         return registries._r(self.prefix + sub, methods=[method], allow_percent=True,
                              **(_WRITE_BODY if body else {}))
 
+    def noteable_reads(self, noteable: str, *, notes: tuple | None = (GL_Q_NOTE_LIST,),
+                       discussions: tuple = (), award_emoji: bool = True,
+                       events: tuple = ()) -> list[dict]:
+        """GET/HEAD rules for the comment family of one noteable (an issue,
+        MR, commit, ...); prefix+noteable is the noteable itself.
+
+        - discussions: the list, with these query parts plus paging; one
+          discussion, its notes, and one of its notes;
+        - notes (None: no notes routes): the list, with these query parts
+          plus paging, and one note;
+        - award_emoji: the noteable's award emoji and, with notes, each
+          note's: a list (paging) and one award;
+        - events: resource event kinds ("label", "state", ...), each as
+          resource_{kind}_events: a list (paging) and one event.
+        Single objects take no query.
+        """
+        n = noteable
+        disc = f"{n}/discussions/{GL_DISCUSSION_ID}"
+        rules = [self.get(f"{n}/discussions", *discussions, GL_Q_PAGE),
+                 self.get(disc), self.get(f"{disc}/notes"),
+                 self.get(f"{disc}/notes/{GL_ID}")]
+        awardables = [n]
+        if notes is not None:
+            rules += [self.get(f"{n}/notes", *notes, GL_Q_PAGE),
+                      self.get(f"{n}/notes/{GL_ID}")]
+            awardables.append(f"{n}/notes/{GL_ID}")
+        if award_emoji:
+            for a in awardables:
+                rules += [self.get(f"{a}/award_emoji", GL_Q_PAGE),
+                          self.get(f"{a}/award_emoji/{GL_ID}")]
+        if events:
+            kinds = "|".join(events)
+            rules += [self.get(f"{n}/resource_(?:{kinds})_events", GL_Q_PAGE),
+                      self.get(f"{n}/resource_(?:{kinds})_events/{GL_ID}")]
+        return rules
+
 
 def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
     """Curated read-only (plus opt-in write) rules for a self-hosted GitLab's
@@ -436,11 +504,9 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
         # GitLab doesn't validate state, so the proxy does.
         p.get(f"{commit}/merge_requests", {"state": "opened|closed|locked|merged"},
               GL_Q_PAGE),
-        # Commit discussions, read-only.
-        p.get(f"{commit}/discussions", GL_Q_PAGE),
-        p.get(f"{commit}/discussions/{GL_DISCUSSION_ID}"),
-        p.get(f"{commit}/discussions/{GL_DISCUSSION_ID}/notes"),
-        p.get(f"{commit}/discussions/{GL_DISCUSSION_ID}/notes/{GL_ID}"),
+        # Commit discussions, read-only (a commit's notes are its comments
+        # above).
+        *p.noteable_reads(commit, notes=None, award_emoji=False),
         # Commits and diff between two refs/SHAs of the project. from_project_id
         # (compare against another project's ref) stays out: it would read
         # that project's history and diffs.
@@ -494,6 +560,8 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
         p.get(f"/protected_tags/{GL_PROTECTED_NAME}"),
 
         # ── Merge requests ──
+        # MRs targeting this project. A fork MR names its source project
+        # only by id (source_project_id) and its head SHA.
         p.get("/merge_requests", GL_Q_MR_FILTERS, GL_Q_PAGE),
         # glab mr view sends these flags; other mr commands send none.
         p.get(mr, {"include_diverged_commits_count": GL_BOOL,
@@ -513,12 +581,46 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
         p.get(f"{mr}/commits", GL_Q_PAGE),
         p.get(f"{mr}/versions", GL_Q_PAGE),
         p.get(f"{mr}/versions/{GL_ID}", GL_Q_UNIDIFF),
-        # glab mr view --comments
-        p.get(f"{mr}/discussions", GL_Q_SORT, GL_Q_PAGE),
+        # Comments (glab mr view --comments sends sort on the discussion
+        # list), award emoji and label/milestone/state events. GitLab
+        # returns only the notes the token user may read; a system note can
+        # still name another project's path and an iid or SHA (no title).
+        *p.noteable_reads(mr, discussions=(GL_Q_SORT,),
+                          events=("label", "milestone", "state")),
+        # Users (participants, reviewers with their review state), time
+        # tracking totals, and the approval state in GitLab's older shape
+        # (as approval_state above: the approval rules' groups may be groups
+        # outside the scope, by name).
+        p.get(f"{mr}/participants", GL_Q_PAGE),
+        p.get(f"{mr}/reviewers", GL_Q_PAGE),
+        p.get(f"{mr}/time_stats"),
+        p.get(f"{mr}/approvals"),
+        # The token user's own unpublished review comments.
+        p.get(f"{mr}/draft_notes"),
+        p.get(f"{mr}/draft_notes/{GL_ID}"),
+        # Commits of this project added to the MR as context.
+        p.get(f"{mr}/context_commits", GL_Q_PAGE),
+        # The MR with its diffs (deprecated). The undeclared access_raw_diffs
+        # would bypass GitLab's diff size limits, so only unidiff.
+        p.get(f"{mr}/changes", GL_Q_UNIDIFF),
 
         # ── Issues and planning ──
-        p.get("/issues", GL_Q_ISSUE_FILTERS, GL_Q_PAGE),
+        # Issues of this project. Both lists' entities can embed the issue's
+        # epic, which may sit in a group outside the scope (title and
+        # group id; see the docs' residual risks).
+        p.get("/issues", GL_Q_ISSUE_FILTERS, GL_Q_PAGE, GL_Q_ISSUE_KEYSET),
+        p.get("/issues_statistics", GL_Q_ISSUE_COUNT_FILTERS),
         p.get(issue),
+        # Comments, award emoji and resource events, as for MRs; iteration
+        # and weight events exist for issues only.
+        *p.noteable_reads(issue, events=("label", "milestone", "state",
+                                         "iteration", "weight")),
+        p.get(f"{issue}/participants", GL_Q_PAGE),
+        p.get(f"{issue}/time_stats"),
+        # MRs that close the issue: GitLab keeps only those targeting this
+        # project. related_merge_requests and links (MRs and issues from
+        # any project) stay out.
+        p.get(f"{issue}/closed_by", GL_Q_PAGE),
         # --milestone <title> on glab issue create/update resolves the title
         # to an id here (include_parent_milestones is the pre-16.7 spelling).
         p.get("/milestones",
@@ -534,10 +636,6 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
         # GitLab's include_ancestor_groups defaults to true, so the parent
         # groups' labels come along, as with milestones and iterations.
         p.get("/labels", {"with_counts": GL_BOOL}, GL_Q_PAGE),
-        # Noteable sub-resources (notes, discussions, award emoji, resource
-        # events) of issues and MRs are listed one by one for now; a shared
-        # per-noteable-kind generator belongs here once the families match.
-        p.get(f"{issue}/notes", GL_Q_NOTE_ORDER, GL_Q_PAGE),
 
         # ── CI ──
         # glab ci list/get/status/view/trace and job artifact: read-only
