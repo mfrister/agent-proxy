@@ -273,8 +273,15 @@ are auditable after the fact.
    `not[milestone]` (255), `my_reaction_emoji` (an emoji name of up to 64
    lowercase letters, digits and `_+-`), and on the list the keyset
    `cursor`, an opaque urlsafe base64 value of up to 1024 characters; the
-   MR list adds `not[milestone]` (100). The other read-only
-   rules only accept ref-, path- and id-shaped values. These values reach the
+   MR list adds `not[milestone]` (100). Project search's `search` takes up
+   to 100 characters of the same set plus `"*=<>[]{}|~^$` (never a regex),
+   and its `label_name[]` 64; the milestone list's `search` and
+   `search_title`, the project `users` search, the environment `name` and
+   `search` (3–100), the deployment `environment` filter and the job name
+   (`job`) of the artifact routes take up to 100 characters of the same
+   set, and label titles in the `labels/{title}` path up to 255. The other
+   read-only rules only accept ref-, path- and id-shaped values (artifact
+   paths, wiki slugs, snippet file paths and release tags included). These values reach the
    GitLab instance's request logs, so a read-only scope is not a zero-write
    channel to whoever can read those logs. Every such request is logged with
    its full query.
@@ -312,6 +319,36 @@ are auditable after the fact.
      outside the scope, with their names and descriptions.
 
    Scoping the token itself (see below) is what bounds all of these.
+
+8. **Out-of-scope and infrastructure data in `gitlab` CI and project
+   responses.** The same applies to these allowed routes (user decision:
+   keep them, document the exposure):
+   - A pipeline's `trigger_jobs` (and the deprecated `bridges`) embed each
+     trigger job's **downstream pipeline**; for a multi-project trigger
+     that is a pipeline of another project: its id, `project_id`, `ref`,
+     `sha`, `status`, `source` and a `web_url` with that project's path.
+     GitLab does no permission check on it.
+   - An environment (and with it the environment's deployments) can name
+     its Kubernetes **cluster agent**, whose `config_project` (id, name,
+     path) may be another project, for example a group-shared agent;
+     shown to a token user who may read the agent. No agent tokens.
+   - A job (on `jobs`, `jobs/{id}`, `pipelines/{id}/jobs`, and as a
+     deployment's `deployable`) names its runner and **runner manager**,
+     including the manager's `ip_address`, version and platform: no
+     secret, but infrastructure detail.
+   - Members: for an **admin** token, or the owner of an enterprise
+     group's users, GitLab adds each member's private **e-mail**, and with
+     `read_group_saml_identity` their **SAML/SCIM identity** (`extern_uid`);
+     owners and admins also see `two_factor_enabled`. `members/all`
+     includes users who get access through parent and invited groups.
+   - User-entered URLs come along as data: environment `external_url`,
+     release asset link URLs, and whatever job logs, artifacts, test
+     reports, wiki pages and snippets contain. Masked CI variables stay
+     masked in job logs, but a secret a job writes to a file or echoes
+     unmasked is readable through the log and artifact routes.
+   - Release milestones, board lists, labels and (with `include_ancestors`)
+     milestones and iterations can come from parent groups outside the
+     scope.
 
 Out of scope entirely (unchanged trust model): prompt injection via *response*
 content, and compromise of a registry itself.
@@ -549,24 +586,93 @@ HTML, and other projects' paths and iids in system notes.
 | Resource iteration and weight events on MRs | GitLab has them for issues only. |
 | DELETE of issues, MRs, notes, award emoji, draft notes | No DELETE anywhere. |
 
-Planning:
-
-- Milestone lookup by title, iterations
-  (`include_ancestors` adds the parent groups' iterations, as with
-  milestones), and the label list (`glab label list` and the label picker
-  of `glab issue create`; GitLab's `include_ancestor_groups` defaults to
-  true, so the parent groups' labels come along).
+Milestones, iterations and labels are under "CI and project" below.
 
 #### CI and project
 
-- CI pipelines, jobs, job logs and artifact download for `glab ci
-  list/get/status/view/trace/artifact`, the pipeline schedule list
-  (`glab schedule list`) and the pipelines a schedule triggered, and
-  linting the committed CI config at a ref (`GET ci/lint`, optionally with
-  `dry_run`/`include_jobs`; see "CI lint can reach beyond the `gitlab`
-  scope" below). Pipeline variables and single schedules (which carry
-  variables) are denied: they can hold secrets. Nothing that starts, stops
-  or removes a pipeline or job is allowed.
+Pipeline, job, board, environment, deployment, milestone and snippet ids
+are numeric; release tags and snippet file paths are single segments
+(`%2F` only); artifact paths and wiki slugs may use `/` or `%2F`.
+
+| Route | Query parameters | Notes |
+|---|---|---|
+| `pipelines` | `status`, `scope`, `source`, `ref`, `sha`, `yaml_errors`, `name`, `username`, `order_by`, `updated_after/before`, `sort`, `page`, `per_page` | `glab ci list`. |
+| `pipelines/latest` | `ref` | |
+| `pipelines/{id}` | — | |
+| `pipelines/{id}/jobs` | `scope[]`, `include_retried`, `page`, `per_page` | |
+| `pipelines/{id}/trigger_jobs`, `bridges` | `page`, `per_page` | A multi-project trigger names the **downstream pipeline of another project** (see residual risk #8). |
+| `pipelines/{id}/test_report`, `test_report_summary` | — | Suite and case names, output and stack traces of this pipeline's jobs. |
+| `pipeline_schedules` | `scope` (`active`, `inactive`), `page`, `per_page` | `glab schedule list`; the list omits variables. |
+| `pipeline_schedules/{id}/pipelines` | `scope`, `status`, `sort`, `page`, `per_page` | Plain pipeline objects. |
+| `ci/lint` | `dry_run`, `include_jobs`, `ref`, `content_ref`, `dry_run_ref` | Lints the committed config; see "CI lint can reach beyond the `gitlab` scope" below. |
+| `jobs` | `scope` / `scope[]` (job states), `ref`, `page`, `per_page` | The project's jobs. A job names its runner and runner manager, including the manager's IP address (residual risk #8). |
+| `jobs/{id}` | — | |
+| `jobs/{id}/trace` | `byte_offset`, `byte_limit` | The job log. |
+| `jobs/{id}/artifacts` | `file_type` (see below) | The artifacts archive (the default) or one report. |
+| `jobs/{id}/artifacts/tree` | `path`, `recursive`, `page`, `per_page` | The archive's file listing. |
+| `jobs/{id}/artifacts/{path}` | — | One file from the archive. |
+| `jobs/artifacts/{ref}/download` | `job` | `glab ci artifact`: the archive of the latest successful job of that name on the ref. |
+| `jobs/artifacts/{ref}/raw/{path}` | `job`, `search_recent_successful_pipelines` | One file from that archive. |
+| `repository/commits/{sha}/statuses` | see "Repository and commits" | `glab ci status/trace`. |
+| `environments` | `name`, `search` (3–100 characters), `states`, `page`, `per_page` | An environment can name its cluster agent, whose **config project may be another project** (residual risk #8). |
+| `environments/{id}` | — | Also its last deployment and that deployment's job. |
+| `deployments` | `order_by`, `sort`, `status`, `environment`, `updated_after/before`, `finished_after/before`, `page`, `per_page` | |
+| `deployments/{id}` | — | With its approvals (EE). |
+
+`file_type` on `jobs/{id}/artifacts` takes `archive`, `accessibility`,
+`cobertura`, `jacoco`, `codequality`, `container_scanning`,
+`dependency_scanning`, `junit`, `license_scanning`, `lsif`, `metrics`,
+`performance`, `browser_performance`, `load_performance`, `sast`,
+`requirements`, `requirements_v2`, `cluster_image_scanning`, `cyclonedx`
+and `sarif`. The archive and its files are whatever the job wrote, and the
+job log is whatever it printed: masked variables stay masked, but a secret
+a job writes to a file or echoes unmasked comes along. A dotenv file the
+job also lists under `artifacts:paths` is in the archive too.
+
+| Route | Query parameters | Notes |
+|---|---|---|
+| `milestones` | `title`, `search`, `search_title`, `state`, `iids[]`, `include_parent_milestones`, `include_ancestors`, `updated_after/before`, `containing_date`, `start_date`, `end_date`, `sort`, `page`, `per_page` | `include_ancestors` (and its pre-16.7 spelling) adds the parent groups' milestones; the other filters only narrow. |
+| `milestones/{id}` | — | Project milestones only; a group milestone's id is a 404. |
+| `milestones/{id}/issues`, `merge_requests` | `page`, `per_page` | Only this project's issues and MRs. |
+| `iterations` | `state`, `search`, `include_ancestors`, `include_descendants`, `updated_after/before`, `page`, `per_page` | `glab iteration list`; `include_ancestors` adds the parent groups' iterations. |
+| `labels` | `with_counts`, `page`, `per_page` | `glab label list`. GitLab's `include_ancestor_groups` defaults to true, so the parent groups' labels come along. |
+| `labels/{id or title}` | `include_ancestor_groups` | Space, `/` and `:` in a title may be percent-encoded (`%20`, `%2F`, `%3A`). |
+| `boards` (+`/{id}`), `boards/{id}/lists` (+`/{list_id}`) | `page`, `per_page` on the lists | Lists' labels, milestones and iterations may come from parent groups. |
+| `members`, `members/all` | `user_ids[]`, `page`, `per_page`; `state` on `members/all` | `members/all` adds users who get access through parent and invited groups (as users, not the groups). See residual risk #8 for e-mails and SAML identities. |
+| `members/{user_id}`, `members/all/{user_id}` | — | |
+| `users` | `search`, `page`, `per_page` | Users with access to the project: public profile and public e-mail. |
+| `events` | `action` (GitLab's event actions), `target_type`, `before`, `after` (dates), `sort`, `page`, `per_page` | The project's activity feed; rows of this project only. |
+| `releases` | `order_by`, `sort`, `updated_after/before`, `page`, `per_page` | Release milestones may be parent-group milestones (with issue counts). |
+| `releases/{tag}` | — | |
+| `releases/{tag}/assets/links` (+`/{id}`) | `page`, `per_page` on the list | Link URLs are whatever was entered. |
+| `wikis` | `with_content` | |
+| `wikis/{slug}` | `version` (hex SHA of the wiki repository) | Raw content and front matter. |
+| `snippets`, `snippets/{id}` | `page`, `per_page` on the list | |
+| `snippets/{id}/raw`, `snippets/{id}/files/{ref}/{path}/raw` | — | |
+| `snippets/{id}` comment family | as for issues | Notes, discussions and award emoji (also on notes); no resource events. |
+| `search`, `-/search` | `scope` (`issues`, `merge_requests`, `milestones`, `notes`, `wiki_blobs`, `commits`, `blobs`, `users`), `search`, `ref`, `state`, `confidential`, `fields[]=title`, `num_context_lines`, `source_branch`, `target_branch`, `author_username`, `label_name[]`, `not[source_branch]`, `not[target_branch]`, `not[author_username]`, `page`, `per_page` | GitLab limits the search to this project. |
+| `statistics` | — | Daily fetch counts of the last 30 days. |
+
+| Denied | Why |
+|---|---|
+| `file_type=dotenv` on `jobs/{id}/artifacts` | The dotenv report holds the variables a job exported, often secrets. |
+| `file_type=secret_detection`, `dast`, `api_fuzzing` | Secret detection findings quote the secrets they found; DAST and API fuzzing evidence holds the scanner's requests, including any credentials it was given. |
+| `job_token` on every artifact route; `download_mode` | `job_token` is a credential. `download_mode=direct` hands out an object-storage URL on another host. |
+| `pipelines/{id}/variables`, `pipeline_schedules/{id}` (and its `variables`), `variables` | Variables can hold secrets; a single schedule returns its variables. |
+| `deployments/{id}/merge_requests` | GitLab doesn't check that the deployment belongs to this project, so any project's deployment id returns that project's MRs. |
+| `forks` | Forks in other namespaces, as full project objects. |
+| `groups`, `invited_groups`, `share_locations`, `transfer_locations` | Groups outside the project: ancestors (plus shared groups with `with_shared`), invited groups, and every group the user could share or transfer the project to. |
+| `hooks`, `integrations`, `services`, `remote_mirrors` | Outbound integrations; their URLs and settings can carry credentials. |
+| `deploy_keys`, `deploy_tokens`, `access_tokens`, `triggers`, `job_token_scope` (and its allowlists), `secure_files`, `terraform`, `cluster_agents`, `runners`, `error_tracking` | Keys, tokens, secure files, Terraform state, agent tokens, runner details and error-tracking client keys. |
+| `uploads`, `export`, `export_relations` | Any uploaded file of the project, and whole-project exports. |
+| `snippets/{id}/user_agent_detail` | Admin-only; the author's IP address and user agent. |
+| `skip_users[]` and `query` on `members`, `skip_users[]` on `users` | `skip_users` is not needed; the member `query` also matches e-mail addresses (`user_ids[]` narrows instead). |
+| `with_saml_identity` and `show_seat_info` on `members`, `members/all` | They add each member's SAML identity and billing seat data. |
+| `scope=work_items` on `search` | Its entity carries widgets that can name work items in other projects. |
+| `regex` on `search`; the undeclared `order_by`, `sort`, `search_type`, `include_archived`; `type[]` | A regex has no bounded grammar; GitLab reads the undeclared ones anyway; `type[]` applies to work items only. |
+| `include_html_description` on releases, `render_html` on wikis | Rendered references can resolve the titles of objects in other projects. |
+| Pipeline create/retry/cancel/delete, job play/retry/cancel/erase, artifact keep/delete, environment create/update/stop, deployment create/update/approval, schedule create/play | Nothing that starts, stops or removes CI work. |
+| Label, milestone, wiki, snippet, release, member and board writes | No edits in this area, not even under `write: true` (user decision). |
 
 #### Groups
 

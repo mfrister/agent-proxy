@@ -297,6 +297,37 @@ GL_ITERATION_QUERY = {"state": "opened|upcoming|current|closed|all",
                       "include_ancestors": GL_BOOL, "include_descendants": GL_BOOL,
                       **GL_Q_UPDATED, **GL_Q_PAGE}
 
+# ── CI and project-level reads ──
+# A job's status, for the project job list's scope filter.
+GL_JOB_STATE = rf"{GL_BUILD_STATE}|waiting_for_callback"
+# A path inside a job's artifacts archive (also a wiki slug): non-empty
+# GL_SEG pieces joined by '/' or an explicit %2F, as GL_PATH.
+GL_NONEMPTY_PATH = rf"{GL_SEG}(?:(?:/|%2[fF]){GL_SEG}){{0,20}}"
+# Report types a job's artifacts can be downloaded by. Left out: dotenv
+# (the variables a job exported, often secrets), secret_detection (its
+# findings quote the secrets), and dast/api_fuzzing (their evidence holds
+# the scanner's requests, including any credentials it was given).
+GL_ARTIFACT_FILE_TYPE = (r"archive|accessibility|cobertura|jacoco|codequality|"
+                         r"container_scanning|dependency_scanning|junit|"
+                         r"license_scanning|lsif|metrics|performance|"
+                         r"browser_performance|load_performance|sast|requirements|"
+                         r"requirements_v2|cluster_image_scanning|cyclonedx|sarif")
+GL_DATE = r"\d{4}-\d{2}-\d{2}"
+# A label's ID or title as one path segment (GitLab doesn't route a literal
+# '/' there): the label characters, with space, '/' and ':' allowed only as
+# their explicit percent-encodings, never a free '%'.
+GL_LABEL_SEG = r"(?:[A-Za-z0-9_.:;@!'()&+-]|%20|%2[fF]|%3[aA]){1,255}"
+# Event::ACTIONS keys and Event.target_types (lowercase, as GitLab takes them).
+GL_EVENT_ACTION = (r"created|updated|closed|reopened|pushed|commented|merged|"
+                   r"joined|left|destroyed|expired|approved|transferred")
+GL_EVENT_TARGET = r"issue|milestone|merge_request|note|project|snippet|user|wiki|design"
+# Project search: a search term of the GL_FILTER_TEXT kind plus a few
+# characters code searches use. Never a regex (regex=true is denied).
+GL_SEARCH_TERM = r"[A-Za-z0-9 _.,:;#@!?'()&+/=*\"<>\[\]{}|~^$-]{1,100}"
+# Every project search scope but work_items (its entity carries widgets that
+# can name work items in other projects).
+GL_SEARCH_SCOPE = r"issues|merge_requests|milestones|notes|wiki_blobs|commits|blobs|users"
+
 _WRITE_BODY = dict(allow_body=True, max_body_bytes=65_536,
                     content_types=["application/json"])
 
@@ -623,11 +654,23 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
         p.get(f"{issue}/closed_by", GL_Q_PAGE),
         # --milestone <title> on glab issue create/update resolves the title
         # to an id here (include_parent_milestones is the pre-16.7 spelling).
+        # The other filters only narrow the list.
         p.get("/milestones",
-              {"title": GL_TEXT, "state": "active|closed",
+              {"title": GL_TEXT, "state": "active|closed|all",
                "include_parent_milestones": GL_BOOL,
-               "include_ancestors": GL_BOOL},
-              GL_Q_PAGE),
+               "include_ancestors": GL_BOOL,
+               "iids[]": GL_IID, "search": GL_FILTER_TEXT,
+               "search_title": GL_FILTER_TEXT,
+               "containing_date": GL_DATE_OR_TIMESTAMP,
+               "start_date": GL_DATE_OR_TIMESTAMP, "end_date": GL_DATE_OR_TIMESTAMP,
+               "sort": "due_date_asc|due_date_desc|start_date_asc|start_date_desc"
+                       "|name_asc|name_desc|created_asc|created_desc"
+                       "|updated_asc|updated_desc"},
+              GL_Q_UPDATED, GL_Q_PAGE),
+        # One project milestone (a group milestone's id is a 404 here) and
+        # its issues and MRs: GitLab lists only this project's.
+        p.get(f"/milestones/{GL_ID}"),
+        p.get(f"/milestones/{GL_ID}/(?:issues|merge_requests)", GL_Q_PAGE),
         # glab iteration list. include_ancestors (glab always sends it) adds
         # the iterations of the project's parent groups, as with milestones.
         p.get("/iterations", GL_ITERATION_QUERY),
@@ -636,6 +679,15 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
         # GitLab's include_ancestor_groups defaults to true, so the parent
         # groups' labels come along, as with milestones and iterations.
         p.get("/labels", {"with_counts": GL_BOOL}, GL_Q_PAGE),
+        # One label by id or title; ancestor-group labels by default, as on
+        # the list.
+        p.get(f"/labels/{GL_LABEL_SEG}", {"include_ancestor_groups": GL_BOOL}),
+        # Issue boards and their lists (labels, milestones and iterations
+        # may come from parent groups).
+        p.get("/boards", GL_Q_PAGE),
+        p.get(f"/boards/{GL_ID}"),
+        p.get(f"/boards/{GL_ID}/lists", GL_Q_PAGE),
+        p.get(f"/boards/{GL_ID}/lists/{GL_ID}"),
 
         # ── CI ──
         # glab ci list/get/status/view/trace and job artifact: read-only
@@ -652,7 +704,15 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
         p.get(f"/pipelines/{GL_ID}"),
         p.get(f"/pipelines/{GL_ID}/jobs",
               {"scope[]": GL_BUILD_STATE, "include_retried": GL_BOOL}, GL_Q_PAGE),
-        p.get(f"/pipelines/{GL_ID}/bridges", GL_Q_PAGE),
+        # Trigger jobs (bridges is the deprecated name). A multi-project
+        # trigger's downstream pipeline belongs to another project: its id,
+        # ref, sha, status and web_url (with that project's path) come along
+        # (user decision; see the docs' residual risks).
+        p.get(f"/pipelines/{GL_ID}/(?:bridges|trigger_jobs)", GL_Q_PAGE),
+        # The pipeline's parsed test reports: suite and case names, output
+        # and stack traces of this pipeline's jobs.
+        p.get(f"/pipelines/{GL_ID}/test_report"),
+        p.get(f"/pipelines/{GL_ID}/test_report_summary"),
         # glab schedule list. The list omits schedule variables; the
         # single-schedule GET returns them, so it stays denied.
         p.get("/pipeline_schedules", {"scope": "active|inactive"}, GL_Q_PAGE),
@@ -668,10 +728,46 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
         p.get("/ci/lint",
               {"dry_run": GL_BOOL, "include_jobs": GL_BOOL,
                "ref": GL_REF, "content_ref": GL_REF, "dry_run_ref": GL_REF}),
+        # The project's jobs. A job names its runner and runner manager
+        # (description, version, platform, the manager's IP address), but no
+        # variables or tokens. job_token (a credential) and download_mode
+        # (direct hands out an object-storage URL) stay out of every
+        # artifact route below.
+        p.get("/jobs", {"scope": GL_JOB_STATE, "scope[]": GL_JOB_STATE, "ref": GL_REF},
+              GL_Q_PAGE),
         p.get(f"/jobs/{GL_ID}"),
-        p.get(f"/jobs/{GL_ID}/trace"),
+        p.get(f"/jobs/{GL_ID}/trace",
+              {"byte_offset": r"\d{1,12}", "byte_limit": r"[1-9][0-9]{0,11}"}),
         # glab ci artifact / job artifact <ref> <job>; the ref is sent unescaped.
         p.get(f"/jobs/artifacts/{GL_REF}/download", {"job": GL_FILTER_TEXT}),
+        # One file of the latest successful job's archive for a ref.
+        p.get(f"/jobs/artifacts/{GL_REF}/raw/{GL_NONEMPTY_PATH}",
+              {"job": GL_FILTER_TEXT, "search_recent_successful_pipelines": GL_BOOL}),
+        # A job's artifacts: the archive (the default) or one report type,
+        # never the dotenv or secret-bearing reports (GL_ARTIFACT_FILE_TYPE);
+        # the archive's file listing; one file from the archive.
+        p.get(f"/jobs/{GL_ID}/artifacts", {"file_type": GL_ARTIFACT_FILE_TYPE}),
+        p.get(f"/jobs/{GL_ID}/artifacts/tree",
+              {"path": GL_PATH, "recursive": GL_BOOL}, GL_Q_PAGE),
+        p.get(f"/jobs/{GL_ID}/artifacts/{GL_NONEMPTY_PATH}"),
+        # Environments and deployments. An environment can name its
+        # Kubernetes cluster agent, whose config project may be another
+        # project (id, name, path; user decision, see the docs). Neither
+        # carries variables or agent tokens. A deployment's MR list stays
+        # out: GitLab doesn't check the deployment belongs to this project.
+        p.get("/environments",
+              {"name": GL_FILTER_TEXT,
+               "search": r"[A-Za-z0-9 _.,:;#@!?'()&+/-]{3,100}",
+               "states": "available|stopping|stopped"},
+              GL_Q_PAGE),
+        p.get(f"/environments/{GL_ID}"),
+        p.get("/deployments",
+              {"order_by": "id|iid|created_at|updated_at|finished_at",
+               "finished_after": GL_TIMESTAMP, "finished_before": GL_TIMESTAMP,
+               "environment": GL_FILTER_TEXT,
+               "status": "created|running|success|failed|canceled|skipped|blocked"},
+              GL_Q_UPDATED, GL_Q_SORT, GL_Q_PAGE),
+        p.get(f"/deployments/{GL_ID}"),
         # glab ci status/trace list external jobs of a pipeline's commit.
         # GitLab looks pipeline_id up among this commit's pipelines only.
         p.get(f"{commit}/statuses",
@@ -693,6 +789,61 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
         p.get(f"/repository/blobs/{GL_SHA}/raw"),
         # The project's language breakdown (percentages only).
         p.get("/languages"),
+        # Daily fetch counts of the last 30 days.
+        p.get("/statistics"),
+
+        # ── Project: people, activity, releases, wiki, snippets, search ──
+        # Members, direct or inherited (/all adds those from parent and
+        # invited groups, as users). For an admin or an enterprise group's
+        # owner GitLab adds private e-mails and SAML/SCIM identities (see
+        # the docs). skip_users stays out, and so does query (it also
+        # matches e-mail addresses); user_ids narrows instead.
+        # with_saml_identity and show_seat_info stay out too: they add the
+        # SAML identity and billing seat data to each member.
+        p.get("/members", {"user_ids[]": GL_ID}, GL_Q_PAGE),
+        p.get("/members/all", {"user_ids[]": GL_ID, "state": "awaiting|active"},
+              GL_Q_PAGE),
+        p.get(f"/members/(?:all/)?{GL_ID}"),
+        # Users with access to the project (public profile, public e-mail).
+        p.get("/users", {"search": GL_FILTER_TEXT}, GL_Q_PAGE),
+        # The project's activity feed: rows of this project only.
+        p.get("/events",
+              {"action": GL_EVENT_ACTION, "target_type": GL_EVENT_TARGET,
+               "before": GL_DATE, "after": GL_DATE},
+              GL_Q_SORT, GL_Q_PAGE),
+        # Releases with their asset links. include_html_description stays
+        # out (rendered references can resolve other projects' titles).
+        # Release milestones may be parent-group milestones.
+        p.get("/releases", {"order_by": "released_at|created_at"},
+              GL_Q_UPDATED, GL_Q_SORT, GL_Q_PAGE),
+        p.get(f"/releases/{GL_ENC_PATH}"),
+        p.get(f"/releases/{GL_ENC_PATH}/assets/links", GL_Q_PAGE),
+        p.get(f"/releases/{GL_ENC_PATH}/assets/links/{GL_ID}"),
+        # Wiki pages, raw only (render_html stays out, as above); version is
+        # a commit SHA of the wiki repository.
+        p.get("/wikis", {"with_content": GL_BOOL}),
+        p.get(f"/wikis/{GL_NONEMPTY_PATH}", {"version": r"[0-9a-f]{7,64}"}),
+        # Project snippets, their content, comments and award emoji.
+        # user_agent_detail (admin-only; the author's IP address and user
+        # agent) stays out.
+        p.get("/snippets", GL_Q_PAGE),
+        p.get(f"/snippets/{GL_ID}"),
+        p.get(f"/snippets/{GL_ID}/raw"),
+        p.get(f"/snippets/{GL_ID}/files/{GL_ENC_PATH}/{GL_ENC_PATH}/raw"),
+        *p.noteable_reads(f"/snippets/{GL_ID}"),
+        # Search within the project (GitLab forces project_id). Left out:
+        # scope=work_items, regex (an unbounded pattern), type[] (work items
+        # only), and the undeclared order_by, sort, search_type and
+        # include_archived GitLab would still read.
+        p.get("/(?:-/)?search",
+              {"scope": GL_SEARCH_SCOPE, "search": GL_SEARCH_TERM, "ref": GL_REF,
+               "state": "all|opened|closed|merged", "confidential": GL_BOOL,
+               "fields[]": "title", "num_context_lines": r"[0-9]{1,2}",
+               "source_branch": GL_REF, "target_branch": GL_REF,
+               "not[source_branch]": GL_REF, "not[target_branch]": GL_REF,
+               "author_username": GL_USERNAME, "not[author_username]": GL_USERNAME,
+               "label_name[]": GL_FILTER_LABEL},
+              GL_Q_PAGE),
     ]
 
     if group_id is not None:
