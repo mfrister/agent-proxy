@@ -305,8 +305,15 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
                       allow_percent=True),
         registries._r(f"{base}/repository/files/{GL_PATH}",
                       query={"ref": GL_REF}, allow_percent=True),
+        # Commit history; the filters narrow it by time, file, author name or
+        # email (free text), and widen it at most to every in-project ref.
         registries._r(f"{base}/repository/commits",
-                      query={"ref_name": GL_REF, "per_page": GL_PER_PAGE, "page": GL_PAGE},
+                      query={"ref_name": GL_REF, "since": GL_TIMESTAMP,
+                             "until": GL_TIMESTAMP, "path": GL_PATH,
+                             "author": GL_FILTER_TEXT, "all": GL_BOOL,
+                             "with_stats": GL_BOOL, "first_parent": GL_BOOL,
+                             "trailers": GL_BOOL, "order": "default|topo",
+                             "per_page": GL_PER_PAGE, "page": GL_PAGE},
                       allow_percent=True),
         registries._r(f"{base}/repository/commits/{GL_SHA}", allow_percent=True),
         registries._r(f"{base}/repository/branches",

@@ -477,6 +477,32 @@ class TestScopedGitLabRules:
         expected = registries.Allowed if allowed else registries.Violation
         assert isinstance(result, expected)
 
+    @pytest.mark.parametrize("query", [
+        "ref_name=main",
+        "ref_name=main&since=2026-10-01T00%3A00%3A00Z",
+        "since=2026-10-01T00%3A00%3A00Z&until=2026-10-02T00%3A00%3A00%2B02%3A00",
+        "path=src%2Fmain.go&ref_name=feature%2Fx&per_page=50&page=2",
+        "author=Jane+Doe&first_parent=true&with_stats=true",
+        "all=true&order=topo&trailers=true",
+    ])
+    def test_commit_list_allowed(self, query):
+        scope = {"projects": ["team/backend"]}
+        path = f"/api/v4/projects/team%2Fbackend/repository/commits?{query}"
+        result = _gitlab_eval(scope, {}, "GET", path)
+        assert isinstance(result, registries.Allowed)
+
+    @pytest.mark.parametrize("path", [
+        "/api/v4/projects/team%2Fbackend/repository/commits?since=yesterday",
+        "/api/v4/projects/team%2Fbackend/repository/commits?order=random",
+        "/api/v4/projects/team%2Fbackend/repository/commits?author=" + "a" * 101,
+        "/api/v4/projects/team%2Fbackend/repository/commits?x=1",
+        "/api/v4/projects/other%2Fproject/repository/commits?since=2026-10-01T00%3A00%3A00Z",
+    ])
+    def test_commit_list_bad_params_denied(self, path):
+        scope = {"projects": ["team/backend"]}
+        result = _gitlab_eval(scope, {}, "GET", path)
+        assert isinstance(result, registries.Violation)
+
     def test_traversal_denied(self):
         scope = {"projects": ["team/backend"]}
         result = _gitlab_eval(
