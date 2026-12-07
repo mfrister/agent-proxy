@@ -200,13 +200,54 @@ GL_ISSUE_ORDER = (r"created_at|updated_at|priority|due_date|relative_position|"
                   r"label_priority|milestone_due|popularity|weight|title")
 GL_ISSUE_IN = r"title|description|title,description|description,title"
 GL_ISSUE_TYPE = r"issue|incident|test_case|task"
+# Query vocabularies for _gitlab_rules: each rule's query is the merge of a
+# few of these (plus rule-specific keys); _gl_query refuses to merge two
+# parts that name the same key, so a vocabulary can't silently override
+# (and widen) another rule's grammar.
+GL_Q_PAGE = {"per_page": GL_PER_PAGE, "page": GL_PAGE}
+GL_Q_SORT = {"sort": GL_SORT}
+GL_Q_UNIDIFF = {"unidiff": GL_BOOL}
+GL_Q_CREATED = {"created_after": GL_TIMESTAMP, "created_before": GL_TIMESTAMP}
+GL_Q_UPDATED = {"updated_after": GL_TIMESTAMP, "updated_before": GL_TIMESTAMP}
+GL_PIPELINE_SCOPE = "running|pending|finished|branches|tags"
+# Note lists: oldest/newest first, by creation or last edit.
+GL_Q_NOTE_ORDER = {**GL_Q_SORT, "order_by": "created_at|updated_at"}
+# glab issue list always sends in/order_by/sort; the rest are its filter
+# flags (--search, --label, --assignee, --created-after, ...). Paging is
+# not included.
+GL_Q_ISSUE_FILTERS = {"state": GL_STATE,
+                      "in": GL_ISSUE_IN, "order_by": GL_ISSUE_ORDER,
+                      **GL_Q_SORT, "search": GL_TEXT,
+                      "labels": GL_LABELS, "not[labels]": GL_LABELS,
+                      "milestone": GL_TEXT, "confidential": GL_BOOL,
+                      "issue_type": GL_ISSUE_TYPE, "iteration_id": GL_ID,
+                      "assignee_id": rf"{GL_ID}|None|Any",
+                      "not[assignee_id]": GL_ID,
+                      "author_id": GL_ID, "not[author_id]": GL_ID,
+                      **GL_Q_CREATED, **GL_Q_UPDATED}
+# glab mr view/note/... without an IID resolve the checked-out (or named)
+# branch's MR via source_branch; the rest are glab mr list's filter flags.
+# --author/--assignee/--reviewer by username need the denied /users lookup,
+# so only @me (via /user) and @any get here. Paging is not included.
+GL_Q_MR_FILTERS = {"state": GL_STATE,
+                   "source_branch": GL_REF, "target_branch": GL_REF,
+                   "order_by": GL_MR_ORDER, **GL_Q_SORT,
+                   "search": GL_FILTER_TEXT, "milestone": GL_FILTER_TEXT,
+                   "environment": GL_FILTER_TEXT,
+                   "labels": GL_FILTER_LABELS, "not[labels]": GL_FILTER_LABELS,
+                   "wip": "yes|no", "scope": "assigned_to_me",
+                   "author_id": GL_ID,
+                   "assignee_id": rf"{GL_ID}|Any",
+                   "reviewer_id": rf"{GL_ID}|Any",
+                   **GL_Q_CREATED,
+                   "deployed_after": GL_TIMESTAMP,
+                   "deployed_before": GL_TIMESTAMP}
 # glab iteration list (and its board/planning lookups): iteration metadata
 # only -- title, description, dates, owning group id.
 GL_ITERATION_QUERY = {"state": "opened|upcoming|current|closed|all",
                       "search": GL_FILTER_TEXT,
                       "include_ancestors": GL_BOOL, "include_descendants": GL_BOOL,
-                      "updated_before": GL_TIMESTAMP, "updated_after": GL_TIMESTAMP,
-                      "per_page": GL_PER_PAGE, "page": GL_PAGE}
+                      **GL_Q_UPDATED, **GL_Q_PAGE}
 
 _WRITE_BODY = dict(allow_body=True, max_body_bytes=65_536,
                     content_types=["application/json"])
@@ -276,10 +317,51 @@ def _gitlab_encode(alternation: str) -> str:
     return alternation.replace("/", "%2[fF]")
 
 
+def _gl_query(*parts: dict) -> dict | None:
+    """Merge query vocabularies into one rule's query dict (None if empty).
+
+    A key named by two parts is an error rather than last-one-wins, so
+    adding a vocabulary to a rule can never quietly replace a stricter
+    grammar for the same parameter.
+    """
+    merged: dict = {}
+    for part in parts:
+        clash = merged.keys() & part.keys()
+        if clash:
+            raise ValueError(f"query keys given twice: {sorted(clash)}")
+        merged.update(part)
+    return merged or None
+
+
+@dataclass(frozen=True)
+class _GLScope:
+    """Rule builder for one scoped GitLab API prefix (a project or group).
+
+    `prefix` already contains a %2F-encoded path, so every rule sets
+    allow_percent=True; `sub` is appended to it verbatim (a regex fragment
+    starting with '/', or "" for the prefix itself).
+    """
+    prefix: str
+
+    def get(self, sub: str = "", *query: dict) -> dict:
+        """GET/HEAD on prefix+sub; `query` parts are merged by _gl_query."""
+        return registries._r(self.prefix + sub, query=_gl_query(*query),
+                             allow_percent=True)
+
+    def write(self, sub: str, method: str = "POST", body: bool = True) -> dict:
+        """One write method on prefix+sub, no query. With body=True the
+        request may carry a JSON body up to 64 KiB (_WRITE_BODY); with
+        body=False it must carry none. Only add these under flags["write"].
+        """
+        return registries._r(self.prefix + sub, methods=[method], allow_percent=True,
+                             **(_WRITE_BODY if body else {}))
+
+
 def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
     """Curated read-only (plus opt-in write) rules for a self-hosted GitLab's
-    /api/v4, scoped to {id} = the %2F-encoded project path. Every rule needs
-    allow_percent=True since {id} always contains a literal '%'.
+    /api/v4, scoped to {id} = the %2F-encoded project path. Every scoped
+    rule needs allow_percent=True since {id} always contains a literal '%';
+    _GLScope sets it.
     """
     alts = []
     group_id = None
@@ -291,7 +373,9 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
                     f"(?:%2[fF]{GL_SEG}){{0,{GL_MAX_SUBGROUP_DEPTH}}}")
         alts.append(f"{group_id}%2[fF]{GL_SEG}")
     project_id = "(?:" + "|".join(alts) + ")"
-    base = f"/api/v4/projects/{project_id}"
+    p = _GLScope(f"/api/v4/projects/{project_id}")
+    mr = f"/merge_requests/{GL_IID}"
+    issue = f"/issues/{GL_IID}"
 
     rules = [
         # The token's own user: glab calls this on `auth login`/`auth status`
@@ -300,192 +384,129 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
         # it returns the token owner rather than any project data.
         registries._r("/api/v4/user"),
         # glab issue create fetches the project with these flags first.
-        registries._r(base, query={"license": GL_BOOL, "statistics": GL_BOOL,
-                                   "with_custom_attributes": GL_BOOL},
-                      allow_percent=True),
-        registries._r(f"{base}/repository/files/{GL_PATH}",
-                      query={"ref": GL_REF}, allow_percent=True),
+        p.get("", {"license": GL_BOOL, "statistics": GL_BOOL,
+                   "with_custom_attributes": GL_BOOL}),
+
+        # ── Repository ──
+        p.get(f"/repository/files/{GL_PATH}", {"ref": GL_REF}),
         # Commit history; the filters narrow it by time, file, author name or
         # email (free text), and widen it at most to every in-project ref.
-        registries._r(f"{base}/repository/commits",
-                      query={"ref_name": GL_REF, "since": GL_TIMESTAMP,
-                             "until": GL_TIMESTAMP, "path": GL_PATH,
-                             "author": GL_FILTER_TEXT, "all": GL_BOOL,
-                             "with_stats": GL_BOOL, "first_parent": GL_BOOL,
-                             "trailers": GL_BOOL, "order": "default|topo",
-                             "per_page": GL_PER_PAGE, "page": GL_PAGE},
-                      allow_percent=True),
-        registries._r(f"{base}/repository/commits/{GL_SHA}", allow_percent=True),
+        p.get("/repository/commits",
+              {"ref_name": GL_REF, "since": GL_TIMESTAMP,
+               "until": GL_TIMESTAMP, "path": GL_PATH,
+               "author": GL_FILTER_TEXT, "all": GL_BOOL,
+               "with_stats": GL_BOOL, "first_parent": GL_BOOL,
+               "trailers": GL_BOOL, "order": "default|topo"},
+              GL_Q_PAGE),
+        p.get(f"/repository/commits/{GL_SHA}"),
         # Commits and diff between two refs/SHAs of the project. from_project_id
         # (compare against another project's ref) stays out: it would read
         # that project's history and diffs.
-        registries._r(f"{base}/repository/compare",
-                      query={"from": GL_REF, "to": GL_REF, "straight": GL_BOOL,
-                             "unidiff": GL_BOOL},
-                      allow_percent=True),
-        registries._r(f"{base}/repository/branches",
-                      query={"per_page": GL_PER_PAGE, "page": GL_PAGE}, allow_percent=True),
-        registries._r(f"{base}/repository/branches/{GL_REF}", allow_percent=True),
-        # glab mr view/note/... without an IID resolve the checked-out (or
-        # named) branch's MR via source_branch; the rest are glab mr list's
-        # filter flags. --author/--assignee/--reviewer by username need the
-        # denied /users lookup, so only @me (via /user) and @any get here.
-        registries._r(f"{base}/merge_requests",
-                      query={"state": GL_STATE, "per_page": GL_PER_PAGE, "page": GL_PAGE,
-                             "source_branch": GL_REF, "target_branch": GL_REF,
-                             "order_by": GL_MR_ORDER, "sort": GL_SORT,
-                             "search": GL_FILTER_TEXT, "milestone": GL_FILTER_TEXT,
-                             "environment": GL_FILTER_TEXT,
-                             "labels": GL_FILTER_LABELS, "not[labels]": GL_FILTER_LABELS,
-                             "wip": "yes|no", "scope": "assigned_to_me",
-                             "author_id": GL_ID,
-                             "assignee_id": rf"{GL_ID}|Any",
-                             "reviewer_id": rf"{GL_ID}|Any",
-                             "created_after": GL_TIMESTAMP,
-                             "created_before": GL_TIMESTAMP,
-                             "deployed_after": GL_TIMESTAMP,
-                             "deployed_before": GL_TIMESTAMP},
-                      allow_percent=True),
+        p.get("/repository/compare",
+              {"from": GL_REF, "to": GL_REF, "straight": GL_BOOL}, GL_Q_UNIDIFF),
+        p.get("/repository/branches", GL_Q_PAGE),
+        p.get(f"/repository/branches/{GL_REF}"),
+
+        # ── Merge requests ──
+        p.get("/merge_requests", GL_Q_MR_FILTERS, GL_Q_PAGE),
         # glab mr view sends these flags; other mr commands send none.
-        registries._r(f"{base}/merge_requests/{GL_IID}",
-                      query={"include_diverged_commits_count": GL_BOOL,
-                             "render_html": GL_BOOL,
-                             "include_rebase_in_progress": GL_BOOL},
-                      allow_percent=True),
+        p.get(mr, {"include_diverged_commits_count": GL_BOOL,
+                   "render_html": GL_BOOL,
+                   "include_rebase_in_progress": GL_BOOL}),
         # glab mr view fetches the approval state on every call and ignores a
         # failure, but client-go retries the proxy's 503 first, stalling it.
-        registries._r(f"{base}/merge_requests/{GL_IID}/approval_state", allow_percent=True),
-        registries._r(f"{base}/merge_requests/{GL_IID}/pipelines",
-                      query={"per_page": GL_PER_PAGE, "page": GL_PAGE}, allow_percent=True),
+        p.get(f"{mr}/approval_state"),
+        p.get(f"{mr}/pipelines", GL_Q_PAGE),
         # The MR's change itself (glab mr diff, review): file paths, modes and
         # diff text of this project's MR only, no objects from elsewhere.
-        registries._r(f"{base}/merge_requests/{GL_IID}/raw_diffs", allow_percent=True),
-        registries._r(f"{base}/merge_requests/{GL_IID}/diffs",
-                      query={"unidiff": GL_BOOL, "per_page": GL_PER_PAGE, "page": GL_PAGE},
-                      allow_percent=True),
+        p.get(f"{mr}/raw_diffs"),
+        p.get(f"{mr}/diffs", GL_Q_UNIDIFF, GL_Q_PAGE),
         # The MR's commits (ids, messages, authors) and its diff versions
         # (glab mr diff without --raw, and the diff position of glab mr note
         # --file): the same change as the diffs above, nothing from elsewhere.
-        registries._r(f"{base}/merge_requests/{GL_IID}/commits",
-                      query={"per_page": GL_PER_PAGE, "page": GL_PAGE}, allow_percent=True),
-        registries._r(f"{base}/merge_requests/{GL_IID}/versions",
-                      query={"per_page": GL_PER_PAGE, "page": GL_PAGE}, allow_percent=True),
-        registries._r(f"{base}/merge_requests/{GL_IID}/versions/{GL_ID}",
-                      query={"unidiff": GL_BOOL}, allow_percent=True),
+        p.get(f"{mr}/commits", GL_Q_PAGE),
+        p.get(f"{mr}/versions", GL_Q_PAGE),
+        p.get(f"{mr}/versions/{GL_ID}", GL_Q_UNIDIFF),
         # glab mr view --comments
-        registries._r(f"{base}/merge_requests/{GL_IID}/discussions",
-                      query={"sort": GL_SORT, "per_page": GL_PER_PAGE, "page": GL_PAGE},
-                      allow_percent=True),
-        # glab issue list always sends in/order_by/sort; the rest are its
-        # filter flags (--search, --label, --assignee, --created-after, ...).
-        registries._r(f"{base}/issues",
-                      query={"state": GL_STATE, "per_page": GL_PER_PAGE, "page": GL_PAGE,
-                             "in": GL_ISSUE_IN, "order_by": GL_ISSUE_ORDER,
-                             "sort": GL_SORT, "search": GL_TEXT,
-                             "labels": GL_LABELS, "not[labels]": GL_LABELS,
-                             "milestone": GL_TEXT, "confidential": GL_BOOL,
-                             "issue_type": GL_ISSUE_TYPE, "iteration_id": GL_ID,
-                             "assignee_id": rf"{GL_ID}|None|Any",
-                             "not[assignee_id]": GL_ID,
-                             "author_id": GL_ID, "not[author_id]": GL_ID,
-                             "created_after": GL_TIMESTAMP,
-                             "created_before": GL_TIMESTAMP,
-                             "updated_after": GL_TIMESTAMP,
-                             "updated_before": GL_TIMESTAMP},
-                      allow_percent=True),
-        registries._r(f"{base}/issues/{GL_IID}", allow_percent=True),
+        p.get(f"{mr}/discussions", GL_Q_SORT, GL_Q_PAGE),
+
+        # ── Issues and planning ──
+        p.get("/issues", GL_Q_ISSUE_FILTERS, GL_Q_PAGE),
+        p.get(issue),
         # --milestone <title> on glab issue create/update resolves the title
         # to an id here (include_parent_milestones is the pre-16.7 spelling).
-        registries._r(f"{base}/milestones",
-                      query={"title": GL_TEXT, "state": "active|closed",
-                             "include_parent_milestones": GL_BOOL,
-                             "include_ancestors": GL_BOOL,
-                             "per_page": GL_PER_PAGE, "page": GL_PAGE},
-                      allow_percent=True),
+        p.get("/milestones",
+              {"title": GL_TEXT, "state": "active|closed",
+               "include_parent_milestones": GL_BOOL,
+               "include_ancestors": GL_BOOL},
+              GL_Q_PAGE),
         # glab iteration list. include_ancestors (glab always sends it) adds
         # the iterations of the project's parent groups, as with milestones.
-        registries._r(f"{base}/iterations", query=GL_ITERATION_QUERY,
-                      allow_percent=True),
+        p.get("/iterations", GL_ITERATION_QUERY),
         # glab label list (always with_counts=true) and the label picker of
         # glab issue create/update: names, colors, descriptions and counts.
         # GitLab's include_ancestor_groups defaults to true, so the parent
         # groups' labels come along, as with milestones and iterations.
-        registries._r(f"{base}/labels",
-                      query={"with_counts": GL_BOOL,
-                             "per_page": GL_PER_PAGE, "page": GL_PAGE},
-                      allow_percent=True),
-        registries._r(f"{base}/issues/{GL_IID}/notes",
-                      query={"sort": GL_SORT, "order_by": "created_at|updated_at",
-                             "per_page": GL_PER_PAGE, "page": GL_PAGE},
-                      allow_percent=True),
+        p.get("/labels", {"with_counts": GL_BOOL}, GL_Q_PAGE),
+        # Noteable sub-resources (notes, discussions, award emoji, resource
+        # events) of issues and MRs are listed one by one for now; a shared
+        # per-noteable-kind generator belongs here once the families match.
+        p.get(f"{issue}/notes", GL_Q_NOTE_ORDER, GL_Q_PAGE),
+
+        # ── CI ──
         # glab ci list/get/status/view/trace and job artifact: read-only
         # pipeline and job state. Pipeline variables (ci get --with-variables)
         # stay denied: they can carry trigger-time secrets.
-        registries._r(f"{base}/pipelines",
-                      query={"status": GL_BUILD_STATE,
-                             "scope": "running|pending|finished|branches|tags",
-                             "source": r"[a-z_]{1,40}", "ref": GL_REF, "sha": GL_SHA,
-                             "yaml_errors": GL_BOOL, "name": GL_FILTER_TEXT,
-                             "username": GL_USERNAME,
-                             "updated_after": GL_TIMESTAMP, "updated_before": GL_TIMESTAMP,
-                             "order_by": "id|status|ref|updated_at|user_id", "sort": GL_SORT,
-                             "per_page": GL_PER_PAGE, "page": GL_PAGE},
-                      allow_percent=True),
-        registries._r(f"{base}/pipelines/latest", query={"ref": GL_REF}, allow_percent=True),
-        registries._r(f"{base}/pipelines/{GL_ID}", allow_percent=True),
-        registries._r(f"{base}/pipelines/{GL_ID}/jobs",
-                      query={"scope[]": GL_BUILD_STATE, "include_retried": GL_BOOL,
-                             "per_page": GL_PER_PAGE, "page": GL_PAGE},
-                      allow_percent=True),
-        registries._r(f"{base}/pipelines/{GL_ID}/bridges",
-                      query={"per_page": GL_PER_PAGE, "page": GL_PAGE}, allow_percent=True),
+        p.get("/pipelines",
+              {"status": GL_BUILD_STATE, "scope": GL_PIPELINE_SCOPE,
+               "source": r"[a-z_]{1,40}", "ref": GL_REF, "sha": GL_SHA,
+               "yaml_errors": GL_BOOL, "name": GL_FILTER_TEXT,
+               "username": GL_USERNAME,
+               "order_by": "id|status|ref|updated_at|user_id"},
+              GL_Q_UPDATED, GL_Q_SORT, GL_Q_PAGE),
+        p.get("/pipelines/latest", {"ref": GL_REF}),
+        p.get(f"/pipelines/{GL_ID}"),
+        p.get(f"/pipelines/{GL_ID}/jobs",
+              {"scope[]": GL_BUILD_STATE, "include_retried": GL_BOOL}, GL_Q_PAGE),
+        p.get(f"/pipelines/{GL_ID}/bridges", GL_Q_PAGE),
         # glab schedule list. The list omits schedule variables; the
         # single-schedule GET returns them, so it stays denied.
-        registries._r(f"{base}/pipeline_schedules",
-                      query={"scope": "active|inactive",
-                             "per_page": GL_PER_PAGE, "page": GL_PAGE},
-                      allow_percent=True),
+        p.get("/pipeline_schedules", {"scope": "active|inactive"}, GL_Q_PAGE),
         # Pipelines a schedule triggered: plain pipeline objects, without
         # the schedule's variables.
-        registries._r(f"{base}/pipeline_schedules/{GL_ID}/pipelines",
-                      query={"scope": "running|pending|finished|branches|tags",
-                             "status": GL_BUILD_STATE, "sort": GL_SORT,
-                             "per_page": GL_PER_PAGE, "page": GL_PAGE},
-                      allow_percent=True),
+        p.get(f"/pipeline_schedules/{GL_ID}/pipelines",
+              {"scope": GL_PIPELINE_SCOPE, "status": GL_BUILD_STATE},
+              GL_Q_SORT, GL_Q_PAGE),
         # Lint the project's committed .gitlab-ci.yml (GET, unlike glab ci
         # lint's POST of local content). dry_run only simulates pipeline
         # creation; the result has the merged YAML and jobs, no CI variables.
         # ref is the deprecated spelling of content_ref/dry_run_ref.
-        registries._r(f"{base}/ci/lint",
-                      query={"dry_run": GL_BOOL, "include_jobs": GL_BOOL,
-                             "ref": GL_REF, "content_ref": GL_REF, "dry_run_ref": GL_REF},
-                      allow_percent=True),
-        registries._r(f"{base}/jobs/{GL_ID}", allow_percent=True),
-        registries._r(f"{base}/jobs/{GL_ID}/trace", allow_percent=True),
+        p.get("/ci/lint",
+              {"dry_run": GL_BOOL, "include_jobs": GL_BOOL,
+               "ref": GL_REF, "content_ref": GL_REF, "dry_run_ref": GL_REF}),
+        p.get(f"/jobs/{GL_ID}"),
+        p.get(f"/jobs/{GL_ID}/trace"),
         # glab ci artifact / job artifact <ref> <job>; the ref is sent unescaped.
-        registries._r(f"{base}/jobs/artifacts/{GL_REF}/download",
-                      query={"job": GL_FILTER_TEXT}, allow_percent=True),
+        p.get(f"/jobs/artifacts/{GL_REF}/download", {"job": GL_FILTER_TEXT}),
         # glab ci status/trace list external jobs of a pipeline's commit.
-        registries._r(f"{base}/repository/commits/{GL_SHA}/statuses",
-                      query={"all": GL_BOOL, "per_page": GL_PER_PAGE, "page": GL_PAGE},
-                      allow_percent=True),
-        registries._r(f"{base}/repository/tree",
-                      query={"ref": GL_REF, "path": GL_PATH, "per_page": GL_PER_PAGE,
-                             "page": GL_PAGE},
-                      allow_percent=True),
-        registries._r(f"{base}/repository/blobs/{GL_SHA}", allow_percent=True),
+        p.get(f"/repository/commits/{GL_SHA}/statuses", {"all": GL_BOOL}, GL_Q_PAGE),
+
+        # ── Repository (continued) and project metadata ──
+        p.get("/repository/tree", {"ref": GL_REF, "path": GL_PATH}, GL_Q_PAGE),
+        p.get(f"/repository/blobs/{GL_SHA}"),
         # The project's language breakdown (percentages only).
-        registries._r(f"{base}/languages", allow_percent=True),
+        p.get("/languages"),
     ]
 
     if group_id is not None:
-        # glab repo list -g / repo clone -g: the projects of a scoped group or
-        # one of its subgroups. GitLab's default with_shared=true also lists
-        # projects from elsewhere that were shared with the group (metadata
-        # only; their content stays out of scope).
-        rules.append(registries._r(
-            f"/api/v4/groups/{group_id}/projects",
-            query={"include_subgroups": GL_BOOL, "archived": GL_BOOL,
+        g = _GLScope(f"/api/v4/groups/{group_id}")
+        rules += [
+            # glab repo list -g / repo clone -g: the projects of a scoped group
+            # or one of its subgroups. GitLab's default with_shared=true also
+            # lists projects from elsewhere that were shared with the group
+            # (metadata only; their content stays out of scope).
+            g.get("/projects",
+                  {"include_subgroups": GL_BOOL, "archived": GL_BOOL,
                    "with_shared": GL_BOOL, "owned": GL_BOOL, "starred": GL_BOOL,
                    "simple": GL_BOOL, "active": GL_BOOL,
                    "with_merge_requests_enabled": GL_BOOL,
@@ -495,36 +516,31 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
                    # a language name: Go, C++, C#, Objective-C, Vim Script, ...
                    "with_programming_language": r"[A-Za-z0-9 +#._'-]{1,64}",
                    "order_by": "id|name|path|created_at|updated_at|last_activity_at"
-                               "|similarity|star_count",
-                   "sort": GL_SORT, "per_page": GL_PER_PAGE, "page": GL_PAGE},
-            allow_percent=True))
-        # glab iteration list -g: a scoped group's iterations; ancestors'
-        # iterations with include_ancestors, subgroups' with
-        # include_descendants.
-        rules.append(registries._r(f"/api/v4/groups/{group_id}/iterations",
-                                   query=GL_ITERATION_QUERY, allow_percent=True))
+                               "|similarity|star_count"},
+                  GL_Q_SORT, GL_Q_PAGE),
+            # glab iteration list -g: a scoped group's iterations; ancestors'
+            # iterations with include_ancestors, subgroups' with
+            # include_descendants.
+            g.get("/iterations", GL_ITERATION_QUERY),
+        ]
 
     request_headers = {"private-token"}
     if flags.get("write"):
         request_headers.add("content-type")
-        write_kwargs = {**_WRITE_BODY, "allow_percent": True}
         rules += [
-            registries._r(f"{base}/issues", methods=["POST"], **write_kwargs),
-            registries._r(f"{base}/issues/{GL_IID}", methods=["PUT"], **write_kwargs),
-            registries._r(f"{base}/issues/{GL_IID}/notes", methods=["POST"], **write_kwargs),
-            registries._r(f"{base}/merge_requests", methods=["POST"], **write_kwargs),
-            registries._r(f"{base}/merge_requests/{GL_IID}", methods=["PUT"], **write_kwargs),
+            p.write("/issues", "POST"),
+            p.write(issue, "PUT"),
+            p.write(f"{issue}/notes", "POST"),
+            p.write("/merge_requests", "POST"),
+            p.write(mr, "PUT"),
             # glab issue subscribe/unsubscribe and --time-estimate/--time-spent;
             # the reset and subscribe calls carry no body.
-            registries._r(f"{base}/issues/{GL_IID}/(?:subscribe|unsubscribe)",
-                          methods=["POST"], allow_percent=True),
-            registries._r(f"{base}/issues/{GL_IID}/(?:time_estimate|add_spent_time)",
-                          methods=["POST"], **write_kwargs),
-            registries._r(f"{base}/issues/{GL_IID}/(?:reset_time_estimate|reset_spent_time)",
-                          methods=["POST"], allow_percent=True),
+            p.write(f"{issue}/(?:subscribe|unsubscribe)", "POST", body=False),
+            p.write(f"{issue}/(?:time_estimate|add_spent_time)", "POST"),
+            p.write(f"{issue}/(?:reset_time_estimate|reset_spent_time)", "POST", body=False),
             # glab ci lint / ci config compile: validation only, but the
             # body carries the whole CI config, so it's gated with the writes.
-            registries._r(f"{base}/ci/lint", methods=["POST"], **write_kwargs),
+            p.write("/ci/lint", "POST"),
         ]
 
     # Numeric project IDs (/api/v4/projects/1901/...) are checked as the
