@@ -467,6 +467,11 @@ GL_Q_WI_GROUP = {"include_descendants": GL_BOOL, "include_archived": GL_BOOL}
 _WRITE_BODY = dict(allow_body=True, max_body_bytes=65_536,
                     content_types=["application/json"])
 
+# A multipart file upload (glab issue --attach), up to 10 MiB: GitLab's own
+# limit is larger, and mitmproxy buffers the whole body.
+_UPLOAD_BODY = dict(allow_body=True, max_body_bytes=10 * 1024 * 1024,
+                    content_types=["multipart/form-data"])
+
 
 def _github_rules(escaped: dict, flags: dict, host: str | None) -> dict:
     """Curated read-only (plus opt-in write/graphql) rules for api.github.com.
@@ -1151,6 +1156,12 @@ def _gitlab_rules(escaped: dict, flags: dict, host: str | None) -> dict:
             # glab ci lint / ci config compile: validation only, but the
             # body carries the whole CI config, so it's gated with the writes.
             p.write("/ci/lint", "POST"),
+            # File uploads (glab issue --attach) for an issue, MR or
+            # comment to link: nothing an issue or comment body couldn't
+            # carry, only binary and larger (user decision, see the docs).
+            # Listing and reading uploads (GET) stays denied.
+            registries._r(p.prefix + "/uploads", methods=["POST"],
+                          allow_percent=True, **_UPLOAD_BODY),
         ]
         if group_id is not None:
             # Comments on the scoped groups' work items, as on projects.

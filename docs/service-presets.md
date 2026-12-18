@@ -414,6 +414,12 @@ are auditable after the fact.
      `requested_changes` **blocks merging** until cleared; `reviewed`
      clears the token user's own earlier requested-changes, which can
      unblock it. Neither is a formal approval.
+   - **Uploads.** `POST uploads` stores any file of up to 10 MiB in the
+     project, whether or not an issue or comment ever links it. It
+     carries nothing an issue or comment body couldn't, only in binary
+     and beyond the 64 KiB JSON cap (user decision). Depending on the
+     project's visibility and the instance's settings, anyone with the
+     file's URL may be able to read it.
    - **Auto-merge.** Resolving a thread (`PUT discussions/{id}`) on an MR
      that someone already set to auto-merge can make it merge, once the
      last open thread is resolved and the other checks pass.
@@ -746,7 +752,7 @@ job also lists under `artifacts:paths` is in the archive too.
 | `groups`, `invited_groups`, `share_locations`, `transfer_locations` | Groups outside the project: ancestors (plus shared groups with `with_shared`), invited groups, and every group the user could share or transfer the project to. |
 | `hooks`, `integrations`, `services`, `remote_mirrors` | Outbound integrations; their URLs and settings can carry credentials. |
 | `deploy_keys`, `deploy_tokens`, `access_tokens`, `triggers`, `job_token_scope` (and its allowlists), `secure_files`, `terraform`, `cluster_agents`, `runners`, `error_tracking` | Keys, tokens, secure files, Terraform state, agent tokens, runner details and error-tracking client keys. |
-| `uploads`, `export`, `export_relations` | Any uploaded file of the project, and whole-project exports. |
+| `uploads` (GET), `export`, `export_relations` | Any uploaded file of the project, and whole-project exports. Uploading (`POST uploads`) is a `write: true` route. |
 | `snippets/{id}/user_agent_detail` | Admin-only; the author's IP address and user agent. |
 | `skip_users[]` and `query` on `members`, `skip_users[]` on `users` | `skip_users` is not needed; the member `query` also matches e-mail addresses (`user_ids[]` narrows instead). |
 | `with_saml_identity` and `show_seat_info` on `members`, `members/all` | They add each member's SAML identity and billing seat data. |
@@ -906,6 +912,7 @@ SHAs.
 | `merge_requests/{iid}/draft_notes/bulk_publish` | POST | Publishes the review; its `reviewer_state` sets the review state (residual risk #9). |
 | groups: `-/work_items/{iid}` comment routes | as for projects | Only with `scope.groups`. Like every work item route but the list, they need the `work_item_rest_api` feature flag. |
 | `ci/lint` | POST | `glab ci lint`; see "CI lint can reach beyond the `gitlab` scope" below. |
+| `uploads` | POST, `multipart/form-data` up to 10 MiB | A file to link from an issue, MR or comment, as `glab issue --attach` uploads (residual risk #9). |
 
 | Denied, even with `write: true` | Why |
 |---|---|
@@ -934,8 +941,8 @@ SHAs.
   repos/<owner>/<repo>/pulls` and other REST-shaped `gh api` calls against an
   in-scope repo work normally.
 - **Some `glab issue` options are not covered by a scoped `gitlab` service.**
-  `--attach` (a binary upload to `/uploads`), `issue delete`, `--group` and
-  `--epic` listings (group endpoints, outside the project scope),
+  `issue delete`, `--group` and `--epic` listings (group endpoints, outside
+  the project scope),
   `--linked-issues`, and `--assignee`/`--author <username>` (an instance-wide
   `/users` lookup) are denied; `--assignee=@me`, `@none` and `@any` work.
   Search terms, label and milestone names are limited to printable ASCII.

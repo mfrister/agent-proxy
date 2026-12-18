@@ -707,6 +707,8 @@ GITLAB_MUST_ALLOW = [
     ("PUT", "/merge_requests/7/draft_notes/9"),
     ("PUT", "/merge_requests/7/draft_notes/9/publish"),
     ("POST", "/merge_requests/7/draft_notes/bulk_publish"),
+    # file uploads (glab --attach), multipart only
+    ("POST", "/uploads"),
     # work item comments, project and group
     ("POST", "/-/work_items/7/notes"),
     ("PUT", "/-/work_items/7/notes/9"),
@@ -1269,6 +1271,12 @@ GITLAB_MUST_DENY = [
     ("POST", "/merge_requests/7/discussions/abc/notes"),
     ("PUT", "/issues/7/notes/abc"),
     ("PUT", "/merge_requests/7/draft_notes/bulk_publish"),
+    # uploads: POST to the collection only
+    ("PUT", "/uploads"),
+    ("POST", f"/uploads/{_GL_FULL_SHA[:32]}/file.png"),
+    ("POST", "/uploads/authorize"),
+    ("POST", f"{_GL_GROUP}/uploads"),
+    ("POST", "/uploads?file=x"),
     # writes with a query string
     ("POST", "/issues/7/notes?body=hello"),
     ("PUT", f"/merge_requests/7/discussions/{_GL_FULL_SHA}?resolved=true"),
@@ -1929,16 +1937,40 @@ class TestScopedGitLabRules:
         ("POST", "/merge_requests/7/todo"),
         ("PUT", "/merge_requests/7/draft_notes/9/publish"),
     }
+    # Writes that take a multipart file instead of JSON.
+    _GL_UPLOAD_WRITES = {("POST", "/uploads")}
 
     @pytest.mark.parametrize("method,path", _GL_WRITES)
     def test_writes_need_the_write_flag(self, method, path):
         body_len = 0 if (method, path) in self._GL_BODYLESS_WRITES else 20
+        content_type = ("multipart/form-data; boundary=x"
+                        if (method, path) in self._GL_UPLOAD_WRITES
+                        else "application/json")
         result = _gitlab_eval(_GL_TABLE_SCOPE, {}, method, _gl_table_path(path),
-                              body_len=body_len, content_type="application/json")
+                              body_len=body_len, content_type=content_type)
         assert isinstance(result, registries.Violation)
+
+    @pytest.mark.parametrize("method,path", sorted(_GL_UPLOAD_WRITES))
+    def test_upload_bodies_are_multipart_and_capped(self, method, path):
+        full = _gl_table_path(path)
+        ok = _gitlab_eval(_GL_TABLE_SCOPE, {"write": True}, method, full,
+                          body_len=10 * 1024 * 1024,
+                          content_type="multipart/form-data; boundary=----x")
+        assert isinstance(ok, registries.Allowed), ok
+        for body_len, content_type in [
+            (10 * 1024 * 1024 + 1, "multipart/form-data; boundary=x"),
+            (20, "application/json"),
+            (20, "application/octet-stream"),
+            (20, None),
+        ]:
+            result = _gitlab_eval(_GL_TABLE_SCOPE, {"write": True}, method, full,
+                                  body_len=body_len, content_type=content_type)
+            assert isinstance(result, registries.Violation), (body_len, content_type)
 
     @pytest.mark.parametrize("method,path", _GL_WRITES)
     def test_write_bodies_are_json_and_capped(self, method, path):
+        if (method, path) in self._GL_UPLOAD_WRITES:
+            pytest.skip("multipart; see test_upload_bodies_are_multipart_and_capped")
         full = _gl_table_path(path)
         if (method, path) in self._GL_BODYLESS_WRITES:
             result = _gitlab_eval(_GL_TABLE_SCOPE, {"write": True}, method, full,
