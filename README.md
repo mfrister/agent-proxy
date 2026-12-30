@@ -36,6 +36,21 @@ The CA cert is generated on first run at `~/.mitmproxy/` (or the path set by `--
 ./setup-lima-proxy.sh [<vm-name>] [--proxy-port <port>]
 ```
 
+### Docker
+
+```bash
+docker build -t agent-proxy .
+docker run -d --name agent-proxy \
+  -p 127.0.0.1:8080:8080 \
+  -v "$PWD/proxy-config:/config" \
+  -v agent-proxy-ca:/home/agent-proxy/.mitmproxy \
+  agent-proxy
+```
+
+`/config` holds `config.yaml` (the image ships `config.default.yaml` there if you mount nothing) and, if you use one, the secrets file. Mount a directory rather than a single file, and make it writable by uid 1000: permanent allows and service edits are written back to it. The CA lives in the `/home/agent-proxy/.mitmproxy` volume, so it survives container restarts; copy it out for clients with `docker cp agent-proxy:/home/agent-proxy/.mitmproxy/mitmproxy-ca-cert.pem .`.
+
+The proxy listens on all interfaces inside the container, so restrict who can reach it where you publish the port. The management API stays on its Unix socket inside the container; reach it with the TUI via `docker exec -it agent-proxy python tui.py`, and reload a hand-edited config with `docker kill -s HUP agent-proxy`.
+
 ## Configuration
 
 **`config.yaml`** — domain allowlist and per-host options. Copy `config.default.yaml` as your starting point: it's the canonical format reference, with a worked, test-covered example of every section (`hosts` and their credentials, `services`, and the secrets file).
